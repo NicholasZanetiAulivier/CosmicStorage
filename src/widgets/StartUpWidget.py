@@ -1,4 +1,4 @@
-from PySide6.QtWidgets import QWidget, QLineEdit, QPushButton, QLabel
+from PySide6.QtWidgets import QWidget, QLineEdit, QPushButton, QLabel, QMessageBox
 from PySide6.QtCore import Slot
 from core.signals import Signals
 from core.config import optionalReadConfig, writeConfig
@@ -14,6 +14,7 @@ class StartUpWidget:
         self.sendSignal = sendSignal
 
         self.page: QWidget = loginPage
+        self.page.setWindowTitle("Start Up")
 
         self.apiId : QLineEdit = self.page.apiId
         self.chatId : QLineEdit = self.page.chatId
@@ -49,4 +50,5 @@ class StartUpWidget:
             writeConfig("TELEGRAM", "BOT_TOKEN", self.botToken.text())
             self.sendSignal(Signals.START_UP_SUCCESS)
         else:
+            QMessageBox.critical(self.page, "Login Failed", "All fields must be filled before logging in!")
             self.title.setText("LOGIN FAILED!")

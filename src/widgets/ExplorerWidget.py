@@ -16,6 +16,8 @@ class ExplorerWidget:
 
         # self.page: QWidget = explorerPage
         self.page: QWidget = explorerPage
+
+        self.page.setWindowTitle("Files Explorer")
         # self.title: QLabel = self.page.title
         # self.loginButton: QPushButton = self.page.loginButton
         # self.password: QLineEdit = self.page.password

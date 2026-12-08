@@ -7,13 +7,11 @@ def appInit():
 
 def main():
     appInit()
-    try:
-        #Start App
-        app = Application()
-        returnCode = app.runApp()
-        sys.exit(returnCode)
-    finally:
-        pass
+    #Start App
+    app = Application()
+    returnCode = app.runApp()
+    sys.exit(returnCode)
+
 
 if __name__ == "__main__":
     main()
