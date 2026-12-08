@@ -1,6 +1,11 @@
-import configparser
+import configparser, sys, os
 
-CONFIG_FILE = 'config.ini'
+application_path = None
+if getattr(sys, 'frozen', False):
+    application_path = sys._MEIPASS
+else:
+    application_path = os.path.abspath(os.curdir)
+CONFIG_FILE = f"{application_path}/config.ini"
 configuration = None
 
 def readOrCreateConfigFile():
@@ -31,3 +36,11 @@ def writeConfig(section: str, key: str, val):
 def writeConfigFile():
     with open('FILE.INI', 'w') as configfile:
         configuration.write(configfile)
+
+def configPath():
+    application_path = None
+    if getattr(sys, 'frozen', False):
+        application_path = sys._MEIPASS
+    else:
+        application_path = os.path.abspath(os.curdir)
+    return f"{application_path}/{CONFIG_FILE}"
