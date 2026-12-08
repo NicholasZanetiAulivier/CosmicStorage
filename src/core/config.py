@@ -17,6 +17,17 @@ def optionalReadConfig(section: str, key: str):
             return configuration[section][key]
     return None
 
+def writeConfig(section: str, key: str, val):
+    try:
+        if(section not in configuration):
+            configuration[section] = {}
+        configuration[section][key] = str(val)
+        with(open(CONFIG_FILE, 'w') as configFile):
+            configuration.write(configFile)
+        return True
+    except:
+        return False
+
 def writeConfigFile():
     with open('FILE.INI', 'w') as configfile:
         configuration.write(configfile)
