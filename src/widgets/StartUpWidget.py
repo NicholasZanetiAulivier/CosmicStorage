@@ -16,12 +16,8 @@ class StartUpWidget:
         self.page: QWidget = loginPage
         self.page.setWindowTitle("Start Up")
 
-        self.apiId : QLineEdit = self.page.apiId
         self.chatId : QLineEdit = self.page.chatId
         self.botToken : QLineEdit = self.page.botToken
-
-        apiId = optionalReadConfig("TELEGRAM", "API_ID")
-        self.apiId.setText( apiId if apiId != None else "")
 
         chatId = optionalReadConfig("TELEGRAM", "CHAT_ID")
         self.chatId.setText( chatId if chatId != None else "")
@@ -36,7 +32,7 @@ class StartUpWidget:
 
     def show(self):
         self.page.show()
-        if len(self.chatId.text()) > 0 and len(self.apiId.text()) > 0 and len(self.botToken.text()) > 0:
+        if len(self.chatId.text()) > 0 and len(self.botToken.text()) > 0:
             self.sendSignal(Signals.START_UP_SUCCESS)
 
     def close(self):
@@ -44,8 +40,7 @@ class StartUpWidget:
     
     @Slot()
     def handleStart(self):
-        if len(self.chatId.text()) > 0 and len(self.apiId.text()) > 0 and len(self.botToken.text()) > 0:
-            writeConfig("TELEGRAM", "API_ID", self.apiId.text())
+        if len(self.chatId.text()) > 0 and len(self.botToken.text()) > 0:
             writeConfig("TELEGRAM", "CHAT_ID", self.chatId.text())
             writeConfig("TELEGRAM", "BOT_TOKEN", self.botToken.text())
             self.sendSignal(Signals.START_UP_SUCCESS)

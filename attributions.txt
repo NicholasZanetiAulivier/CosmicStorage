@@ -1,1 +1,3 @@
-App Icon: https://www.flaticon.com/free-icon/search_8788735?term=file+explorer&page=1&position=81&origin=tag&related_id=8788735
+icon.png: https://www.flaticon.com/free-icon/search_8788735?term=file+explorer&page=1&position=81&origin=tag&related_id=8788735
+icons/reload.png: https://www.flaticon.com/free-icon/refresh-arrow_9923688?term=reload&page=1&position=4&origin=tag&related_id=9923688
+icons/up.png: https://www.flaticon.com/free-icon/up-arrow_608336?term=up+arrow&page=1&position=1&origin=search&related_id=608336
