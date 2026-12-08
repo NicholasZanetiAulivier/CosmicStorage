@@ -1,8 +1,7 @@
 from PySide6.QtWidgets import QWidget, QLineEdit, QPushButton, QLabel
 from PySide6.QtCore import Slot
-from os import getenv
-from bcrypt import checkpw
 from core.signals import Signals
+from core.config import optionalReadConfig, writeConfig
 
 class StartUpWidget:
 
@@ -15,25 +14,39 @@ class StartUpWidget:
         self.sendSignal = sendSignal
 
         self.page: QWidget = loginPage
-        
-        # self.title: QLabel = self.page.title
-        # self.loginButton: QPushButton = self.page.loginButton
-        # self.password: QLineEdit = self.page.password
 
-        # self.loginButton.clicked.connect(self.login)
-        # self.password.returnPressed.connect(self.login)
-        pass
+        self.apiId : QLineEdit = self.page.apiId
+        self.chatId : QLineEdit = self.page.chatId
+        self.botToken : QLineEdit = self.page.botToken
+
+        apiId = optionalReadConfig("TELEGRAM", "API_ID")
+        self.apiId.setText( apiId if apiId != None else "")
+
+        chatId = optionalReadConfig("TELEGRAM", "CHAT_ID")
+        self.chatId.setText( chatId if chatId != None else "")
+
+        botToken = optionalReadConfig("TELEGRAM", "BOT_TOKEN")
+        self.botToken.setText( botToken if botToken != None else "")
+
+        self.startButton : QPushButton = self.page.startButton
+        self.startButton.pressed.connect(self.handleStart)
+
+        self.title : QLabel = self.page.title
 
     def show(self):
         self.page.show()
+        if len(self.chatId.text()) > 0 and len(self.apiId.text()) > 0 and len(self.botToken.text()) > 0:
+            self.sendSignal(Signals.START_UP_SUCCESS)
 
     def close(self):
         self.page.setVisible(False)
     
-    # @Slot()
-    # def login(self):
-    #     if checkpw(self.password.text().encode('utf-8'), self.passwordHash.encode('utf-8')):
-    #         self.sendSignal(Signals.START_UP_SUCCESS)
-    #     else:
-    #         self.title.setText("LOGIN FAILED!")
-    #         self.password.setText("")
+    @Slot()
+    def handleStart(self):
+        if len(self.chatId.text()) > 0 and len(self.apiId.text()) > 0 and len(self.botToken.text()) > 0:
+            writeConfig("TELEGRAM", "API_ID", self.apiId.text())
+            writeConfig("TELEGRAM", "CHAT_ID", self.chatId.text())
+            writeConfig("TELEGRAM", "BOT_TOKEN", self.botToken.text())
+            self.sendSignal(Signals.START_UP_SUCCESS)
+        else:
+            self.title.setText("LOGIN FAILED!")

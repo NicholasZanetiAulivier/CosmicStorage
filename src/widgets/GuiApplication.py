@@ -19,8 +19,10 @@ class Application(QApplication):
 
     def __init__(self, /, *, cursorFlashTime = ..., doubleClickInterval = ..., keyboardInputInterval = ..., wheelScrollLines = ..., startDragTime = ..., startDragDistance = ..., styleSheet = ..., autoSipEnabled = ...):
         super().__init__(cursorFlashTime=cursorFlashTime, doubleClickInterval=doubleClickInterval, keyboardInputInterval=keyboardInputInterval, wheelScrollLines=wheelScrollLines, startDragTime=startDragTime, startDragDistance=startDragDistance, styleSheet=styleSheet, autoSipEnabled=autoSipEnabled)
+        #Load screens
         startUp = Application.loadUiFile(Application.START_SRC, 400, 300)
         self.startUpWidget = StartUpWidget(startUp, self.signal)
+        
         explorer = Application.loadUiFile(Application.EXPLORER_SRC)
         self.explorerWidget = ExplorerWidget(explorer, self.signal)
 

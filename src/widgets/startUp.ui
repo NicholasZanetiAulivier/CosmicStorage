@@ -85,7 +85,7 @@
     </layout>
    </item>
    <item>
-    <widget class="QPushButton" name="loginButton">
+    <widget class="QPushButton" name="startButton">
      <property name="font">
       <font>
        <family>Segoe UI</family>
