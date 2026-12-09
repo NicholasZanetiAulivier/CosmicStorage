@@ -4,43 +4,98 @@ The bot token and chat id come from config.ini (core/config.py). Telegram is use
 cloud storage: every file part is a document sent to the configured chat, and Telegram's
 returned `file_id` is what the database keeps for later download.
 
+TWO MODES (chosen automatically, see services/BotApiServer.py)
+  * LOCAL: API_ID/API_HASH are saved -> talks to the bundled `telegram-bot-api --local` server on
+           127.0.0.1. Parts may be ~2 GB, downloads are unlimited and getFile returns a path on disk.
+  * CLOUD: no API_ID/API_HASH -> https://api.telegram.org. Uploads <= 50 MB, downloads <= 20 MB.
+
 Methods return the parsed JSON dict on success and None (sendDocument/getChat) on HTTP errors,
 except sendMessage which raises. Network failures (no internet etc.) raise `requests` exceptions.
 
 SECURITY: self.baseUrl contains the bot token. Never log it or any URL built from it.
 """
-from os import getenv, listdir
+import io
+import shutil
+from json import loads
+from pathlib import Path
 
 from requests import get, post
-from json import loads
+from requests_toolbelt.multipart.encoder import MultipartEncoder
+
 from core.config import optionalReadConfig
 from core.logger import getLogger
+from services.BotApiServer import BotApiServer
 
 log = getLogger("telegram")
 
+CLOUD_PART_SIZE = 50_000_000        #hosted Bot API: 50 MB upload limit
+LOCAL_PART_SIZE = 2_000_000_000     #local Bot API server: 2000 MB upload limit (kept below 2000 MiB)
+CLOUD_HOST = "https://api.telegram.org"
+
+
+class _Slice:
+    """Read-only view of at most `size` bytes of an open file, from its current position.
+
+    Lets requests_toolbelt stream one part of a huge file without loading it into memory.
+    """
+
+    def __init__(self, fp, size: int):
+        self._fp = fp
+        self._size = size
+        self._left = size
+
+    def read(self, n: int = -1) -> bytes:
+        n = self._left if n is None or n < 0 else min(n, self._left)
+        data = self._fp.read(n)
+        self._left -= len(data)
+        return data
+
+    def __len__(self) -> int:
+        return self._size
+
+    def tell(self) -> int:      #the encoder computes length as len(obj) - tell()
+        return 0
+
+
 class TelegramManager:
     def __init__(self):
-        self.botToken = optionalReadConfig("TELEGRAM", "BOT_TOKEN")
-        self.chatId = optionalReadConfig("TELEGRAM", "CHAT_ID")
-        self.baseUrl = f"https://api.telegram.org/bot{self.botToken}"
+        self.refreshIdentity()
 
     def refreshIdentity(self):
         """Re-read token/chat id from config (call after the user edited them on the start-up screen)."""
         self.botToken = optionalReadConfig("TELEGRAM", "BOT_TOKEN")
         self.chatId = optionalReadConfig("TELEGRAM", "CHAT_ID")
-        self.baseUrl = f"https://api.telegram.org/bot{self.botToken}"
+
+    @property
+    def isLocal(self) -> bool:
+        return BotApiServer.isConfigured()
+
+    @property
+    def host(self) -> str:
+        return BotApiServer.url() if self.isLocal else CLOUD_HOST
+
+    @property
+    def baseUrl(self) -> str:
+        return f"{self.host}/bot{self.botToken}"
+
+    @property
+    def maxPartSize(self) -> int:
+        """Largest number of bytes that may go into one sendDocument call in the current mode."""
+        return LOCAL_PART_SIZE if self.isLocal else CLOUD_PART_SIZE
 
     def getAuth(self):
         """True if the bot token is valid and Telegram is reachable (calls getMe)."""
         try:
-            status = get(f"{self.baseUrl}/getMe").status_code
+            status = get(f"{self.baseUrl}/getMe", timeout=10).status_code
             if status == 200:
                 return True
             log.warning("Telegram getMe returned HTTP %s (is the bot token correct?)", status)
+            if self.isLocal and status in (401, 404):
+                log.warning("In local mode the bot must first be logged out of the hosted API "
+                            "(call /logOut once, then wait 10 minutes). See docs/LOCAL_BOT_API.md")
         except Exception as e:
             #Only the exception type: requests' messages can contain the URL, which contains the token.
             log.warning("Could not reach Telegram (%s)", type(e).__name__)
-            return False
         return False
 
     def getChat(self):
@@ -49,20 +104,28 @@ class TelegramManager:
             return loads(res.text)
         log.warning("Telegram getChat returned HTTP %s", res.status_code)
 
-    def sendDocument(self, file):
-        """Upload `file` (bytes or an open binary file) to the chat. Telegram bots may upload up to 50 MB.
+    def sendDocument(self, file, filename: str = "document"):
+        """Upload `file` to the chat, streaming it (nothing is read into memory beyond small blocks).
 
+        `file` may be bytes, an open binary file, or a _Slice. Limits: see maxPartSize.
         Returns the response dict; the stored document is at result["result"]["document"]
         (file_id, file_unique_id, file_size) and the chat message id at result["result"]["message_id"].
         Returns None if Telegram answered with an error.
         """
-        body = {
-            "chat_id" : self.chatId
-        }
-        res = post(f"{self.baseUrl}/sendDocument",files={'document': file}, data=body)
+        if isinstance(file, (bytes, bytearray)):
+            file = io.BytesIO(file)
+        encoder = MultipartEncoder(fields={
+            "chat_id": str(self.chatId),
+            "document": (filename, file, "application/octet-stream"),
+        })
+        res = post(f"{self.baseUrl}/sendDocument", data=encoder, headers={"Content-Type": encoder.content_type})
         if(res.status_code == 200):
             return loads(res.text)
         log.error("Telegram sendDocument failed: HTTP %s %s", res.status_code, res.text[:300])
+
+    def sendDocumentPart(self, fp, size: int, filename: str = "document"):
+        """Upload the next `size` bytes of the open file `fp` as one document (see sendDocument)."""
+        return self.sendDocument(_Slice(fp, size), filename)
 
     def sendMessage(self, message):
         body = {
@@ -75,10 +138,32 @@ class TelegramManager:
         raise RuntimeError(res.text)
 
     def getDocument(self, file_id):
-        """Resolve a stored file_id to Telegram's download path (file_path).
+        """Resolve a stored file_id to Telegram's file_path.
 
-        The actual bytes are fetched from https://api.telegram.org/file/bot<token>/<file_path>.
-        Not used by the UI yet (downloading is not implemented).
+        Cloud mode: a relative path, bytes live at https://api.telegram.org/file/bot<token>/<file_path>.
+        Local mode: an absolute path on this computer (inside the Bot API server's folder).
         """
-        filePath = loads(get(f"{self.baseUrl}/getFile?file_id={file_id}").text)["result"]["file_path"]
-        return filePath
+        res = get(f"{self.baseUrl}/getFile?file_id={file_id}", timeout=60)
+        if res.status_code != 200:
+            raise RuntimeError(f"getFile failed: HTTP {res.status_code} {res.text[:300]}")
+        return loads(res.text)["result"]["file_path"]
+
+    def downloadFile(self, file_id, destination) -> int:
+        """Download one stored part to `destination` (path). Returns the number of bytes written.
+
+        Local mode moves the file out of the server's cache (no copy over HTTP, no size limit);
+        cloud mode streams it (Telegram refuses files > 20 MB there).
+        """
+        filePath = self.getDocument(file_id)
+        destination = Path(destination)
+        if self.isLocal:
+            shutil.move(filePath, destination)
+            return destination.stat().st_size
+        written = 0
+        with get(f"{CLOUD_HOST}/file/bot{self.botToken}/{filePath}", stream=True, timeout=60) as r:
+            r.raise_for_status()
+            with open(destination, "wb") as out:
+                for block in r.iter_content(1024 * 1024):
+                    out.write(block)
+                    written += len(block)
+        return written

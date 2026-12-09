@@ -7,7 +7,7 @@
     <x>0</x>
     <y>0</y>
     <width>376</width>
-    <height>278</height>
+    <height>340</height>
    </rect>
   </property>
   <property name="sizePolicy">
@@ -69,6 +69,34 @@
       <widget class="QLineEdit" name="chatId">
        <property name="clearButtonEnabled">
         <bool>false</bool>
+       </property>
+      </widget>
+     </item>
+     <item row="2" column="0">
+      <widget class="QLabel" name="apiIdLabel">
+       <property name="text">
+        <string>Telegram API ID</string>
+       </property>
+      </widget>
+     </item>
+     <item row="2" column="1">
+      <widget class="QLineEdit" name="apiId">
+       <property name="placeholderText">
+        <string>optional - enables 2 GB files</string>
+       </property>
+      </widget>
+     </item>
+     <item row="3" column="0">
+      <widget class="QLabel" name="apiHashLabel">
+       <property name="text">
+        <string>Telegram API Hash</string>
+       </property>
+      </widget>
+     </item>
+     <item row="3" column="1">
+      <widget class="QLineEdit" name="apiHash">
+       <property name="placeholderText">
+        <string>optional - enables 2 GB files</string>
        </property>
       </widget>
      </item>

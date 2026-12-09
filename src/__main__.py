@@ -1,7 +1,7 @@
 """PyStore: stores files on Telegram (via the Bot API) with a local SQLite index.
 
 HOW IT WORKS
-  Upload:   a file is read in chunks of < 50 MB; each chunk is sent to a Telegram chat with
+  Upload:   a file is read in parts (up to ~2 GB with the local Bot API server, 50 MB otherwise); each part is sent to a Telegram chat with
             sendDocument. Telegram returns file ids, which are saved in the local database.
             Nothing but those ids/metadata is kept locally, so db.sqlite3 IS the index of all files.
   Explorer: files and folders form a tree (like Windows Explorer) stored in SQLite.
@@ -17,6 +17,7 @@ PROJECT MAP  (src/ is the import root, so modules import as `core.x`, `widgets.x
   core/paths.py                dev vs PyInstaller locations: resPath() for res/, dataDir() for the DB
   core/signals.py              Signals enum: events widgets send to the Application
   services/DatabaseService.py  ALL SQL: DatabaseManager (schema, migration, tree queries, addFile)
+  services/BotApiServer.py     starts and stops the bundled local telegram-bot-api server (docs/LOCAL_BOT_API.md)
   services/TelegramManager.py  thin Telegram Bot API client (sendDocument, getFile, ...)
   widgets/GuiApplication.py    Application(QApplication): loads the two screens and switches between them
   widgets/StartUpWidget.py     screen 1: asks for bot token + chat id (res/ui/startUp.ui)

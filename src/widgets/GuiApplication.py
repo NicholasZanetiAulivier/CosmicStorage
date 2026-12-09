@@ -4,6 +4,7 @@ from PySide6.QtGui import QIcon
 from widgets.StartUpWidget import StartUpWidget
 from widgets.ExplorerWidget import ExplorerWidget
 from core.signals import Signals
+from services.BotApiServer import BotApiServer
 from core.logger import getLogger
 from widgets.utils import loadUiFile, toResPath
 
@@ -30,13 +31,17 @@ class Application(QApplication):
     def __init__(self, /, *, cursorFlashTime = ..., doubleClickInterval = ..., keyboardInputInterval = ..., wheelScrollLines = ..., startDragTime = ..., startDragDistance = ..., styleSheet = ..., autoSipEnabled = ...):
         super().__init__(cursorFlashTime=cursorFlashTime, doubleClickInterval=doubleClickInterval, keyboardInputInterval=keyboardInputInterval, wheelScrollLines=wheelScrollLines, startDragTime=startDragTime, startDragDistance=startDragDistance, styleSheet=styleSheet, autoSipEnabled=autoSipEnabled)
         #Load screens from the Designer files; each widget class wraps one loaded .ui form
-        startUp = loadUiFile(toResPath(Application.START_SRC), 400, 300)
+        startUp = loadUiFile(toResPath(Application.START_SRC), 400, 360)
         self.startUpWidget = StartUpWidget(startUp, self.signal)
         
         explorer = loadUiFile(toResPath(Application.EXPLORER_SRC))
         self.explorerWidget = ExplorerWidget(explorer, self.signal)
 
         self.setWindowIcon(QIcon(toResPath("icon.png")))
+
+        #Order matters: the database backup needs the local Bot API server, so it runs before the server stops
+        self.aboutToQuit.connect(self.explorerWidget.backupDatabase)
+        self.aboutToQuit.connect(BotApiServer.stop)
 
     def __del__(self):
         del Application.startUpWidget;

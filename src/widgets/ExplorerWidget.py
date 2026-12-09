@@ -10,7 +10,7 @@ OVERVIEW
 
 UPLOAD FLOW  ("+" button or drag & drop)
   onFilesUpload(paths) -> UploadWorker(paths, currentParent) on self.threadPool
-    for each file: read <=50 MB chunk -> TelegramManager.sendDocument -> collect FilePart
+    for each file: stream one part (<= ~2 GB local, 50 MB cloud) -> TelegramManager.sendDocumentPart -> collect FilePart
     after ALL parts of a file are uploaded: DatabaseManager.addFile() stores it atomically
     when the worker ends it emits `finished` -> loadFileList() refreshes the table on the GUI thread
 
@@ -27,8 +27,10 @@ from widgets.utils import toResPath, formatSize, formatTimestamp
 from functools import partial
 from services.DatabaseService import DatabaseManager, FilePart
 from services.TelegramManager import TelegramManager
+from services.BotApiServer import BotApiServer, BotApiError
 from time import sleep, perf_counter
 from math import ceil
+
 from pathlib import Path
 import mimetypes
 
@@ -73,12 +75,10 @@ class WorkerSignals(QObject):
 class UploadWorker(QRunnable):
     """Uploads files to Telegram and registers them in the database. Runs on a QThreadPool thread.
 
-    Parts are <= FILE_PARTS_MAX_SIZE bytes (Telegram bots may upload up to 50 MB per document).
+    Parts are <= TelegramManager.maxPartSize bytes: ~2 GB with the local Bot API server, 50 MB in cloud mode.
     Folders are skipped (not supported yet). If one file fails the error is logged and the
     remaining files are still attempted. Always emits signals.finished at the end, even on failure.
     """
-
-    FILE_PARTS_MAX_SIZE= 50000000
 
     def __init__(self, files: list[str], parentId: int):
         super().__init__()
@@ -123,7 +123,8 @@ class UploadWorker(QRunnable):
         upload never leaves a half-uploaded file in the explorer.
         """
         total = path.stat().st_size
-        partCount = ceil(total / self.FILE_PARTS_MAX_SIZE)
+        partSize = tg.maxPartSize
+        partCount = ceil(total / partSize)
         label = f"[{number}/{len(self.files)}] {path.name}"
         uploadLog.info("%s: %s in %d part(s)", label, formatSize(total), partCount)
         if total == 0:
@@ -133,20 +134,20 @@ class UploadWorker(QRunnable):
         parts: list[FilePart] = []
         with open(path, 'rb') as currFile:
             order = 1
-            while True:
-                chunk = currFile.read(self.FILE_PARTS_MAX_SIZE)
-                if not chunk:
-                    break
+            remaining = total
+            while remaining > 0:
+                size = min(partSize, remaining)     #streamed from disk, never held in memory
                 partStarted = perf_counter()
-                uploadLog.info("%s: uploading part %d/%d (%s)...", label, order, partCount, formatSize(len(chunk)))
-                res = tg.sendDocument(chunk)
+                uploadLog.info("%s: uploading part %d/%d (%s)...", label, order, partCount, formatSize(size))
+                res = tg.sendDocumentPart(currFile, size, path.name)
                 if res == None:
                     raise RuntimeError(f"Telegram rejected part {order}/{partCount} (see the error above)")
                 result = res["result"]
                 doc = result["document"]
-                parts.append(FilePart(order, doc["file_id"], doc["file_unique_id"], result.get("message_id"), len(chunk)))
+                parts.append(FilePart(order, doc["file_id"], doc["file_unique_id"], result.get("message_id"), size))
                 elapsed = max(perf_counter() - partStarted, 1e-6)
-                uploadLog.info("%s: part %d/%d uploaded in %.1fs (%s/s)", label, order, partCount, elapsed, formatSize(int(len(chunk) / elapsed)))
+                uploadLog.info("%s: part %d/%d uploaded in %.1fs (%s/s)", label, order, partCount, elapsed, formatSize(int(size / elapsed)))
+                remaining -= size
                 order += 1
 
         fileId = db.addFile(self.parentId, path.name, mimetypes.guess_type(path.name)[0], parts)
@@ -187,6 +188,7 @@ class ExplorerWidget:
         self.table : QTableWidget = self.page.table
 
         self.currentParent = DatabaseManager.ROOT_ID    #directory currently shown
+        self.connected = False                          #True once Telegram answered in show()
 
         #Drag & drop from the OS: the table must not accept drops itself (it would reject file URLs
         #and block the event from reaching the page), so the page gets the drops via an event filter.
@@ -199,11 +201,18 @@ class ExplorerWidget:
 
         self.loadFileList()
 
-    def __del__(self):
-        #On shutdown the database file (the index of everything stored) is uploaded to Telegram as a backup.
+    def backupDatabase(self):
+        """On shutdown (Application.aboutToQuit, before the local Bot API server stops) the database
+        file, the index of everything stored, is uploaded to Telegram as a backup."""
+        if not self.connected:
+            return
         log.info("Uploading a backup of the database to Telegram...")
-        with open(DatabaseManager.dbPath(), 'rb') as currFile:
-            ok = self.tg.sendDocument(currFile) != None
+        try:
+            with open(DatabaseManager.dbPath(), 'rb') as currFile:
+                ok = self.tg.sendDocument(currFile, "db.sqlite3") != None
+        except Exception as e:
+            log.error("Database backup failed (%s)", type(e).__name__)
+            ok = False
         log.info("Database backup %s", "uploaded" if ok else "FAILED (see the error above)")
 
     def onFilesUpload(self, fileNames):
@@ -269,6 +278,15 @@ class ExplorerWidget:
     def show(self):
         """Called by Application after the start-up screen. Blocks (up to ~10 s) until Telegram answers."""
         ExplorerWidget.tg.refreshIdentity()     #pick up credentials just entered on the start-up screen
+        if BotApiServer.isConfigured():
+            log.info("Starting the local Bot API server (2 GB mode)...")
+            try:
+                BotApiServer.start()
+            except BotApiError as e:
+                log.error("Local Bot API server unavailable: %s", e)
+                raise
+        else:
+            log.warning("No API ID/Hash saved: using the hosted Bot API (50 MB upload / 20 MB download limit)")
         log.info("Connecting to Telegram...")
         attempts = 100
         while not ExplorerWidget.tg.getAuth():
@@ -279,6 +297,7 @@ class ExplorerWidget:
             attempts -= 1
         # self.loadFileList()
         log.info("Telegram bot connected")
+        self.connected = True
         self.page.show()
 
     def close(self):

@@ -11,21 +11,21 @@ Flow: readOrCreateConfigFile() loads the file into the module-global `configurat
 then optionalReadConfig()/writeConfig() read and write single values. StartUpWidget is the
 only place that writes; TelegramManager and StartUpWidget read.
 
-NOTE: CONFIG_FILE lives in sys._MEIPASS when frozen, unlike the database (core.paths.dataDir()).
+Local Bot API mode adds API_ID / API_HASH to [TELEGRAM] (from https://my.telegram.org) and an optional
+[BOTAPI] section: EXE_PATH, DOWNLOAD_URL, PORT (see services/BotApiServer.py).
+
+NOTE (old): CONFIG_FILE used to live in sys._MEIPASS when frozen; it is now in core.paths.dataDir(), unlike the database (core.paths.dataDir()).
 In one-file PyInstaller builds that folder is temporary, so settings would not survive a restart.
 Values are secrets: never log them (only log that a section/key was written).
 """
 import configparser, sys, os
+from core.paths import dataDir
 from core.logger import getLogger
 
 log = getLogger("config")
 
-application_path = None
-if getattr(sys, 'frozen', False):
-    application_path = sys._MEIPASS
-else:
-    application_path = os.path.abspath(os.curdir)
-CONFIG_FILE = f"{application_path}/config.ini"
+#dataDir(): next to the .exe when frozen (sys._MEIPASS is temporary in one-file builds)
+CONFIG_FILE = f"{dataDir()}/config.ini"
 configuration = None    # configparser.ConfigParser, set by readOrCreateConfigFile()
 
 def readOrCreateConfigFile():

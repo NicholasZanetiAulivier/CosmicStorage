@@ -36,6 +36,12 @@ class StartUpWidget:
         botToken = optionalReadConfig("TELEGRAM", "BOT_TOKEN")
         self.botToken.setText( botToken if botToken != None else "")
 
+        #Optional: api_id / api_hash from https://my.telegram.org enable the local Bot API server (2 GB files)
+        self.apiId : QLineEdit = self.page.apiId
+        self.apiHash : QLineEdit = self.page.apiHash
+        self.apiId.setText(optionalReadConfig("TELEGRAM", "API_ID") or "")
+        self.apiHash.setText(optionalReadConfig("TELEGRAM", "API_HASH") or "")
+
         self.startButton : QPushButton = self.page.startButton
         self.startButton.pressed.connect(self.handleStart)
 
@@ -57,6 +63,12 @@ class StartUpWidget:
         if len(self.chatId.text()) > 0 and len(self.botToken.text()) > 0:
             writeConfig("TELEGRAM", "CHAT_ID", self.chatId.text())
             writeConfig("TELEGRAM", "BOT_TOKEN", self.botToken.text())
+            apiId, apiHash = self.apiId.text().strip(), self.apiHash.text().strip()
+            if bool(apiId) != bool(apiHash) or (apiId and not apiId.isdigit()):
+                QMessageBox.critical(self.page, "Invalid API credentials", "Fill both API ID (a number) and API Hash, or leave both empty to use the 50 MB cloud mode.")
+                return
+            writeConfig("TELEGRAM", "API_ID", apiId)
+            writeConfig("TELEGRAM", "API_HASH", apiHash)
             self.sendSignal(Signals.START_UP_SUCCESS)
         else:
             log.warning("Start-up rejected: bot token and chat id must both be filled")
