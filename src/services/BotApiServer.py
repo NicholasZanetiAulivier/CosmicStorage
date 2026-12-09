@@ -195,7 +195,7 @@ class BotApiServer:
         logFile = work / "server.log"
 
         args = [str(exe), "--local", "--http-ip-address=127.0.0.1", f"--http-port={cls._port}",
-                f"--dir={work}", f"--temp-dir={work / 'tmp'}", f"--log={logFile}", "--verbosity=1"]
+                f"--dir={work}", f"--temp-dir={work / 'tmp'}", f"--log={logFile}", "--verbosity=2"]
         env = dict(os.environ, TELEGRAM_API_ID=cls.apiId(), TELEGRAM_API_HASH=cls.apiHash())
         flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         log.info("Starting local Bot API server on port %d", cls._port)

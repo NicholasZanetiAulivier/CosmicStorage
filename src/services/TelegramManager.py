@@ -28,7 +28,7 @@ from services.BotApiServer import BotApiServer
 
 log = getLogger("telegram")
 
-CLOUD_PART_SIZE = 50_000_000        #hosted Bot API: 50 MB upload limit
+CLOUD_PART_SIZE = 20_000_000        #hosted Bot API: 20 MB upload limit
 LOCAL_PART_SIZE = 2_000_000_000     #local Bot API server: 2000 MB upload limit (kept below 2000 MiB)
 CLOUD_HOST = "https://api.telegram.org"
 
@@ -114,11 +114,11 @@ class TelegramManager:
         """
         if isinstance(file, (bytes, bytearray)):
             file = io.BytesIO(file)
-        encoder = MultipartEncoder(fields={
-            "chat_id": str(self.chatId),
-            "document": (filename, file, "application/octet-stream"),
-        })
-        res = post(f"{self.baseUrl}/sendDocument", data=encoder, headers={"Content-Type": encoder.content_type})
+        # encoder = MultipartEncoder(fields={
+        #     "chat_id": str(self.chatId),
+        #     "document": (filename, file, "application/octet-stream"),
+        # })
+        res = post(f"{self.baseUrl}/sendDocument", files = {"document": file}, data = {"chat_id": self.chatId})
         if(res.status_code == 200):
             return loads(res.text)
         log.error("Telegram sendDocument failed: HTTP %s %s", res.status_code, res.text[:300])

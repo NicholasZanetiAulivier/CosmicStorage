@@ -6,37 +6,100 @@
    <rect>
     <x>0</x>
     <y>0</y>
-    <width>376</width>
-    <height>340</height>
+    <width>480</width>
+    <height>600</height>
    </rect>
-  </property>
-  <property name="sizePolicy">
-   <sizepolicy hsizetype="Fixed" vsizetype="Fixed">
-    <horstretch>0</horstretch>
-    <verstretch>0</verstretch>
-   </sizepolicy>
   </property>
   <property name="windowTitle">
    <string>Form</string>
   </property>
+  <property name="styleSheet">
+   <string notr="true">/* Colours use transparency / neutral greys so the form works in light and dark themes. */
+QLabel#title { font-size: 22px; font-weight: bold; }
+QLabel#subtitle { color: palette(placeholder-text); }
+QLabel#botSection { font-weight: bold; }
+QLabel#apiInfo { color: palette(placeholder-text); }
+
+QLineEdit {
+    border: 1px solid rgba(128, 128, 128, 120);
+    border-radius: 6px;
+    padding: 6px 8px;
+}
+QLineEdit:focus { border: 1px solid #2AABEE; }
+QLineEdit:disabled { color: palette(placeholder-text); }
+
+QGroupBox {
+    border: 1px solid rgba(128, 128, 128, 90);
+    border-radius: 8px;
+    margin-top: 12px;
+    padding: 14px 12px 10px 12px;
+    font-weight: bold;
+}
+QGroupBox::title {
+    subcontrol-origin: margin;
+    subcontrol-position: top left;
+    left: 12px;
+    padding: 0 4px;
+}
+QGroupBox QLabel, QGroupBox QLineEdit, QGroupBox QToolButton { font-weight: normal; }
+
+QToolButton#showHashButton {
+    border: 1px solid rgba(128, 128, 128, 120);
+    border-radius: 6px;
+    padding: 6px 10px;
+}
+QToolButton#showHashButton:checked { background: rgba(42, 171, 238, 60); }
+
+QPushButton#getApiButton, QPushButton#howToButton {
+    border: none;
+    color: #2AABEE;
+    text-align: left;
+    padding: 4px 2px;
+}
+QPushButton#getApiButton:hover, QPushButton#howToButton:hover { text-decoration: underline; }
+QPushButton#getApiButton:disabled, QPushButton#howToButton:disabled { color: palette(placeholder-text); }
+
+QLabel#apiStatus {
+    border-radius: 6px;
+    padding: 6px 10px;
+    background: rgba(128, 128, 128, 40);
+}
+QLabel#apiStatus[state=&quot;ok&quot;]    { background: rgba(46, 158, 91, 50); }
+QLabel#apiStatus[state=&quot;warn&quot;]  { background: rgba(201, 138, 0, 55); }
+QLabel#apiStatus[state=&quot;error&quot;] { background: rgba(214, 69, 69, 55); }
+
+QPushButton#startButton {
+    background: #2AABEE;
+    color: white;
+    border: none;
+    border-radius: 8px;
+    padding: 10px;
+    font-size: 14px;
+    font-weight: bold;
+}
+QPushButton#startButton:hover { background: #1f9ad9; }
+QPushButton#startButton:pressed { background: #188ac4; }</string>
+  </property>
   <layout class="QVBoxLayout" name="verticalLayout">
+   <property name="spacing">
+    <number>12</number>
+   </property>
+   <property name="leftMargin">
+    <number>28</number>
+   </property>
+   <property name="topMargin">
+    <number>24</number>
+   </property>
+   <property name="rightMargin">
+    <number>28</number>
+   </property>
+   <property name="bottomMargin">
+    <number>24</number>
+   </property>
    <item>
     <widget class="QLabel" name="title">
-     <property name="sizePolicy">
-      <sizepolicy hsizetype="Expanding" vsizetype="Fixed">
-       <horstretch>0</horstretch>
-       <verstretch>0</verstretch>
-      </sizepolicy>
-     </property>
-     <property name="font">
-      <font>
-       <family>Sans Serif Collection</family>
-       <pointsize>20</pointsize>
-       <bold>true</bold>
-      </font>
-     </property>
      <property name="text">
-      <string>Input your data</string>
+      <string>Connect to Telegram</string>
      </property>
      <property name="textFormat">
       <enum>Qt::TextFormat::PlainText</enum>
@@ -47,7 +110,36 @@
     </widget>
    </item>
    <item>
-    <layout class="QFormLayout" name="formLayout">
+    <widget class="QLabel" name="subtitle">
+     <property name="text">
+      <string>PyStore keeps your files in a Telegram chat of your own.</string>
+     </property>
+     <property name="alignment">
+      <set>Qt::AlignmentFlag::AlignCenter</set>
+     </property>
+     <property name="wordWrap">
+      <bool>true</bool>
+     </property>
+    </widget>
+   </item>
+   <item>
+    <widget class="QLabel" name="botSection">
+     <property name="text">
+      <string>Your bot</string>
+     </property>
+    </widget>
+   </item>
+   <item>
+    <layout class="QFormLayout" name="botForm">
+     <property name="fieldGrowthPolicy">
+      <enum>QFormLayout::FieldGrowthPolicy::AllNonFixedFieldsGrow</enum>
+     </property>
+     <property name="rowWrapPolicy">
+      <enum>QFormLayout::RowWrapPolicy::WrapAllRows</enum>
+     </property>
+     <property name="verticalSpacing">
+      <number>4</number>
+     </property>
      <item row="0" column="0">
       <widget class="QLabel" name="botTokenLabel">
        <property name="text">
@@ -55,67 +147,212 @@
        </property>
       </widget>
      </item>
-     <item row="0" column="1">
-      <widget class="QLineEdit" name="botToken"/>
+     <item row="1" column="0" colspan="2">
+      <widget class="QLineEdit" name="botToken">
+       <property name="placeholderText">
+        <string>from @BotFather</string>
+       </property>
+      </widget>
      </item>
-     <item row="1" column="0">
+     <item row="2" column="0">
       <widget class="QLabel" name="chatIdLabel">
        <property name="text">
         <string>Telegram Chat ID</string>
        </property>
       </widget>
      </item>
-     <item row="1" column="1">
+     <item row="3" column="0" colspan="2">
       <widget class="QLineEdit" name="chatId">
+       <property name="placeholderText">
+        <string>the chat the bot stores your files in</string>
+       </property>
        <property name="clearButtonEnabled">
         <bool>false</bool>
-       </property>
-      </widget>
-     </item>
-     <item row="2" column="0">
-      <widget class="QLabel" name="apiIdLabel">
-       <property name="text">
-        <string>Telegram API ID</string>
-       </property>
-      </widget>
-     </item>
-     <item row="2" column="1">
-      <widget class="QLineEdit" name="apiId">
-       <property name="placeholderText">
-        <string>optional - enables 2 GB files</string>
-       </property>
-      </widget>
-     </item>
-     <item row="3" column="0">
-      <widget class="QLabel" name="apiHashLabel">
-       <property name="text">
-        <string>Telegram API Hash</string>
-       </property>
-      </widget>
-     </item>
-     <item row="3" column="1">
-      <widget class="QLineEdit" name="apiHash">
-       <property name="placeholderText">
-        <string>optional - enables 2 GB files</string>
        </property>
       </widget>
      </item>
     </layout>
    </item>
    <item>
+    <widget class="QGroupBox" name="apiGroup">
+     <property name="title">
+      <string>Large files up to 2 GB (optional)</string>
+     </property>
+     <property name="checkable">
+      <bool>true</bool>
+     </property>
+     <property name="checked">
+      <bool>false</bool>
+     </property>
+     <layout class="QVBoxLayout" name="apiLayout">
+      <property name="spacing">
+       <number>8</number>
+      </property>
+      <item>
+       <widget class="QLabel" name="apiInfo">
+        <property name="text">
+         <string>Telegram's standard bot API stops at 50 MB per file part. A free API ID and API Hash from your Telegram account unlock 2 GB parts.</string>
+        </property>
+        <property name="wordWrap">
+         <bool>true</bool>
+        </property>
+       </widget>
+      </item>
+      <item>
+       <layout class="QFormLayout" name="apiForm">
+        <property name="fieldGrowthPolicy">
+         <enum>QFormLayout::FieldGrowthPolicy::AllNonFixedFieldsGrow</enum>
+        </property>
+        <property name="rowWrapPolicy">
+         <enum>QFormLayout::RowWrapPolicy::WrapAllRows</enum>
+        </property>
+        <property name="verticalSpacing">
+         <number>4</number>
+        </property>
+        <item row="0" column="0">
+         <widget class="QLabel" name="apiIdLabel">
+          <property name="text">
+           <string>Telegram API ID</string>
+          </property>
+         </widget>
+        </item>
+        <item row="1" column="0" colspan="2">
+         <widget class="QLineEdit" name="apiId">
+          <property name="placeholderText">
+           <string>a number, e.g. 1234567</string>
+          </property>
+         </widget>
+        </item>
+        <item row="2" column="0">
+         <widget class="QLabel" name="apiHashLabel">
+          <property name="text">
+           <string>Telegram API Hash</string>
+          </property>
+         </widget>
+        </item>
+        <item row="3" column="0" colspan="2">
+         <layout class="QHBoxLayout" name="apiHashRow">
+          <property name="spacing">
+           <number>6</number>
+          </property>
+          <item>
+           <widget class="QLineEdit" name="apiHash">
+            <property name="echoMode">
+             <enum>QLineEdit::EchoMode::Password</enum>
+            </property>
+            <property name="placeholderText">
+             <string>32 characters (0-9, a-f)</string>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QToolButton" name="showHashButton">
+            <property name="toolTip">
+             <string>Show or hide the API Hash</string>
+            </property>
+            <property name="text">
+             <string>Show</string>
+            </property>
+            <property name="checkable">
+             <bool>true</bool>
+            </property>
+           </widget>
+          </item>
+         </layout>
+        </item>
+       </layout>
+      </item>
+      <item>
+       <layout class="QHBoxLayout" name="apiLinksRow">
+        <item>
+         <widget class="QPushButton" name="getApiButton">
+          <property name="cursor">
+           <cursorShape>PointingHandCursor</cursorShape>
+          </property>
+          <property name="toolTip">
+           <string>Opens my.telegram.org in your browser</string>
+          </property>
+          <property name="text">
+           <string>Get my API ID / Hash</string>
+          </property>
+          <property name="flat">
+           <bool>true</bool>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QPushButton" name="howToButton">
+          <property name="cursor">
+           <cursorShape>PointingHandCursor</cursorShape>
+          </property>
+          <property name="text">
+           <string>Step-by-step guide</string>
+          </property>
+          <property name="flat">
+           <bool>true</bool>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <spacer name="apiLinksSpacer">
+          <property name="orientation">
+           <enum>Qt::Orientation::Horizontal</enum>
+          </property>
+          <property name="sizeHint" stdset="0">
+           <size>
+            <width>40</width>
+            <height>20</height>
+           </size>
+          </property>
+         </spacer>
+        </item>
+       </layout>
+      </item>
+     </layout>
+    </widget>
+   </item>
+   <item>
+    <widget class="QLabel" name="apiStatus">
+     <property name="minimumSize">
+      <size>
+       <width>0</width>
+       <height>40</height>
+      </size>
+     </property>
+     <property name="text">
+      <string>Cloud mode: files are stored in 50 MB parts.</string>
+     </property>
+     <property name="wordWrap">
+      <bool>true</bool>
+     </property>
+    </widget>
+   </item>
+   <item>
     <widget class="QPushButton" name="startButton">
-     <property name="font">
-      <font>
-       <family>Segoe UI</family>
-      </font>
+     <property name="cursor">
+      <cursorShape>PointingHandCursor</cursorShape>
      </property>
      <property name="text">
       <string>Start</string>
+     </property>
+     <property name="default">
+      <bool>true</bool>
      </property>
     </widget>
    </item>
   </layout>
  </widget>
+ <tabstops>
+  <tabstop>botToken</tabstop>
+  <tabstop>chatId</tabstop>
+  <tabstop>apiGroup</tabstop>
+  <tabstop>apiId</tabstop>
+  <tabstop>apiHash</tabstop>
+  <tabstop>showHashButton</tabstop>
+  <tabstop>getApiButton</tabstop>
+  <tabstop>howToButton</tabstop>
+  <tabstop>startButton</tabstop>
+ </tabstops>
  <resources/>
  <connections/>
 </ui>
