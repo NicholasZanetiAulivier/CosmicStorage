@@ -43,10 +43,21 @@ class DatabaseManager:
             """
             CREATE TABLE IF NOT EXISTS files (
                 rowid INTEGER NOT NULL PRIMARY KEY,
-                file_name TEXT NOT NULL,
+                name TEXT NOT NULL,
+                layer INTEGER NOT NULL,
+                parent_id INTEGER,
                 created_at DATETIME NOT NULL,
-                size_bytes UNSIGNED BIG INT NOT NULL
+                is_directory BOOLEAN NOT NULL DEFAULT FALSE,
+
+                FOREIGN KEY (parent_id) REFERENCES files(rowid),
+                UNIQUE (name, layer, parent_id)
             )
+            """
+        )
+
+        self.runQuery(
+            """
+            CREATE INDEX IF NOT EXISTS files_search ON files (parent_id, layer, name)
             """
         )
 
@@ -58,6 +69,7 @@ class DatabaseManager:
                 part_unique_id TEXT NOT NULL,
                 size_bytes UNSIGNED BIG INT NOT NULL,
                 part_order INTEGER NOT NULL,
+                
                 FOREIGN KEY (file_id) REFERENCES files(rowid),
                 UNIQUE (file_id, part_order)
             )

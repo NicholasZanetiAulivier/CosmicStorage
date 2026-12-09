@@ -9,7 +9,11 @@ class TelegramManager:
         self.botToken = optionalReadConfig("TELEGRAM", "BOT_TOKEN")
         self.chatId = optionalReadConfig("TELEGRAM", "CHAT_ID")
         self.baseUrl = f"https://api.telegram.org/bot{self.botToken}"
-        self.documentsDir = None
+
+    def refreshIdentity(self):
+        self.botToken = optionalReadConfig("TELEGRAM", "BOT_TOKEN")
+        self.chatId = optionalReadConfig("TELEGRAM", "CHAT_ID")
+        self.baseUrl = f"https://api.telegram.org/bot{self.botToken}"
 
     def getAuth(self):
         try:

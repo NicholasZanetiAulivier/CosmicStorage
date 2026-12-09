@@ -1,0 +1,2 @@
+from core.config import readOrCreateConfigFile
+readOrCreateConfigFile()

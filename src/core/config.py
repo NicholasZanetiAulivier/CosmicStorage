@@ -17,12 +17,14 @@ def readOrCreateConfigFile():
     configuration.read(CONFIG_FILE)
 
 def optionalReadConfig(section: str, key: str):
+    global configuration
     if(section in configuration):
         if(key in configuration[section]):
             return configuration[section][key]
     return None
 
 def writeConfig(section: str, key: str, val):
+    global configuration
     try:
         if(section not in configuration):
             configuration[section] = {}
@@ -34,6 +36,7 @@ def writeConfig(section: str, key: str, val):
         return False
 
 def writeConfigFile():
+    global configuration
     with open('FILE.INI', 'w') as configfile:
         configuration.write(configfile)
 
