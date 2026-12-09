@@ -10,6 +10,9 @@
     <height>467</height>
    </rect>
   </property>
+  <property name="acceptDrops">
+   <bool>true</bool>
+  </property>
   <property name="windowTitle">
    <string>Form</string>
   </property>
@@ -52,6 +55,9 @@
          <family>Consolas</family>
         </font>
        </property>
+       <property name="acceptDrops">
+        <bool>false</bool>
+       </property>
        <property name="placeholderText">
         <string>Path</string>
        </property>
@@ -75,6 +81,9 @@
         <font>
          <family>Consolas</family>
         </font>
+       </property>
+       <property name="acceptDrops">
+        <bool>false</bool>
        </property>
        <property name="text">
         <string/>
@@ -100,7 +109,29 @@
     </layout>
    </item>
    <item>
-    <widget class="QTableWidget" name="table"/>
+    <widget class="QTableWidget" name="table">
+     <property name="acceptDrops">
+      <bool>false</bool>
+     </property>
+     <property name="showDropIndicator" stdset="0">
+      <bool>false</bool>
+     </property>
+     <property name="dragDropOverwriteMode">
+      <bool>false</bool>
+     </property>
+     <property name="dragDropMode">
+      <enum>QAbstractItemView::DragDropMode::DragOnly</enum>
+     </property>
+     <property name="verticalScrollMode">
+      <enum>QAbstractItemView::ScrollMode::ScrollPerPixel</enum>
+     </property>
+     <property name="horizontalScrollMode">
+      <enum>QAbstractItemView::ScrollMode::ScrollPerPixel</enum>
+     </property>
+     <property name="supportedDragActions">
+      <set>Qt::DropAction::IgnoreAction</set>
+     </property>
+    </widget>
    </item>
   </layout>
  </widget>

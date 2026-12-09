@@ -49,8 +49,7 @@ class DatabaseManager:
                 created_at DATETIME NOT NULL,
                 is_directory BOOLEAN NOT NULL DEFAULT FALSE,
 
-                FOREIGN KEY (parent_id) REFERENCES files(rowid),
-                UNIQUE (name, layer, parent_id)
+                FOREIGN KEY (parent_id) REFERENCES files(rowid)
             )
             """
         )

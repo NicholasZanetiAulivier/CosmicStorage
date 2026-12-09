@@ -1,6 +1,6 @@
-from PySide6.QtWidgets import QWidget, QLineEdit, QPushButton, QLabel, QFileDialog, QTableWidgetItem, QTableWidget
-from PySide6.QtCore import Qt, Slot, QRunnable, QThreadPool
-from PySide6.QtGui import QIcon
+from PySide6.QtWidgets import QWidget, QLineEdit, QPushButton, QLabel, QFileDialog, QTableWidgetItem, QTableWidget, QAbstractItemView
+from PySide6.QtCore import Qt, Slot, QRunnable, QThreadPool, QObject, QEvent, Signal
+from PySide6.QtGui import QIcon, QDragEnterEvent, QDragMoveEvent, QDragLeaveEvent, QDropEvent
 from core.signals import Signals
 from widgets.utils import toResPath
 from functools import partial
@@ -11,7 +11,34 @@ from os.path import getsize
 from pathlib import Path
 from datetime import datetime
 
+class EventFilter(QObject):
+
+    def __init__(self, onFiles, parent=None):
+        super().__init__(parent)
+        self.onFiles = onFiles
+
+    def eventFilter(self, obj, event: QEvent):
+        t = event.type()
+        if t in (QEvent.Type.DragEnter, QEvent.Type.DragMove):
+            if event.mimeData().hasUrls():
+                event.acceptProposedAction()
+                return True
+        elif t == QEvent.Type.Drop:
+            event : QDropEvent = event
+            md = event.mimeData()
+            if md.hasUrls():
+                files = [u.toLocalFile() for u in md.urls() if u.isLocalFile()]
+                event.acceptProposedAction()
+                self.onFiles(files)
+                return True
+        return False
+
+
+class WorkerSignals(QObject):
+    finished : Signal = Signal()
+
 class UploadWorker(QRunnable):
+
     FILE_PARTS_MAX_SIZE= 50000000
 
     def __init__(self, files: list[str], parentId, layer):
@@ -19,6 +46,7 @@ class UploadWorker(QRunnable):
         self.files = files
         self.parentId = parentId
         self.layer = layer
+        self.signals = WorkerSignals()
         print(files, parentId, layer)
 
     @Slot()
@@ -29,8 +57,7 @@ class UploadWorker(QRunnable):
             currFile = open(file, 'rb')
             currSize = getsize(file)
             currName = Path(file).name
-            print(currName, currSize)
-            #TODO FIX THIS
+
             newFileId = self.db.runQuery(
                 """
                 INSERT INTO files(name, layer, parent_id, created_at, is_directory) VALUES (?,?,?,?,?) RETURNING rowid
@@ -58,7 +85,10 @@ class UploadWorker(QRunnable):
                 )
                 order += 1
             self.db.commit()
-            print("Docs finished uploading")
+        del self.tg
+        del self.db
+        print("Docs finished uploading")
+        self.signals.finished.emit()
 
 
 class ExplorerWidget:
@@ -93,9 +123,30 @@ class ExplorerWidget:
         self.currentParent = None
         self.currentLayer = 0
 
+        self.table.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
+        self.table.setAcceptDrops(False)
+        self.table.viewport().setAcceptDrops(False)
+        self.page.setAcceptDrops(True)
+        self.eventFilter = EventFilter(self.onFilesUpload, self.page)
+        self.page.installEventFilter(self.eventFilter)
+
         self.loadFileList()
 
-    def loadFileList(self, search = None):
+    def __del__(self):
+        currFile = open(DatabaseManager.DB_PATH, 'rb')
+        self.tg.sendDocument(currFile)
+        pass
+
+    def onFilesUpload(self, fileNames):
+        #File read one by one
+        if fileNames:
+            self.worker = UploadWorker(files=fileNames, parentId = self.currentParent, layer = self.currentLayer)
+            self.worker.signals.finished.connect(self.loadFileList)
+            self.threadPool.start(self.worker)
+
+    @Slot()
+    def loadFileList(self):
+        search = self.searchEdit.text()
         res = None
         if search == None or len(str(search)) <= 0:
             res = ExplorerWidget.db.runQuery(
@@ -118,7 +169,6 @@ class ExplorerWidget:
 
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setRowCount(len(res))
-        print(res)
         self.table.setColumnCount(3)
         self.table.setHorizontalHeaderLabels(["File Name", "Add Date", "Directory"])
         self.table.verticalHeader().setVisible(False)
@@ -126,22 +176,19 @@ class ExplorerWidget:
         self.table.resizeRowsToContents()
         self.table.setAlternatingRowColors(True)
         
-        # self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         for i in range(len(res)):
+            flag = Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled
+            if(res[i][5]):
+                flag |= Qt.ItemFlag.ItemIsDropEnabled
+            else:
+                flag |= Qt.ItemFlag.ItemIsDragEnabled
             self.table.setItem(i, 0, QTableWidgetItem(str(res[i][1])))  #File name
-            self.table.setItem(i, 1, QTableWidgetItem(str(res[i][0])))  #Date
+            self.table.item(i,0).setFlags(flag)
+            self.table.setItem(i, 1, QTableWidgetItem(str(res[i][0])) )  #Date
+            self.table.item(i,1).setFlags(flag)
             self.table.setItem(i, 2, QTableWidgetItem(str(res[i][2])))  #Parent
+            self.table.item(i,2).setFlags(flag)
 
-            fileId = res[i][3]
-            # downloadButton = QPushButton(self.table)
-            # downloadButton.setText("Download")
-            # downloadButton.clicked.connect(partial(self.handleDownload, fileId))
-            # self.table.setCellWidget(i,3,downloadButton)
-
-            # deleteButton = QPushButton(self.table)
-            # deleteButton.setText("Delete")
-            # deleteButton.clicked.connect(partial(self.handleDelete, fileId))
-            # self.table.setCellWidget(i,4,deleteButton)
         self.table.resizeColumnsToContents()
         self.table.resizeRowsToContents()
         self.table.setAlternatingRowColors(True)
@@ -167,7 +214,7 @@ class ExplorerWidget:
 
     @Slot()
     def handleRefresh(self):
-        pass
+        self.loadFileList()
 
     @Slot()
     def handlePlus(self):
@@ -181,8 +228,5 @@ class ExplorerWidget:
         if dialog.exec():
             fileNames = dialog.selectedFiles()
 
-        #File read one by one
-        if fileNames:
-            self.worker = UploadWorker(files=fileNames, parentId = self.currentParent, layer = self.currentLayer)
-            self.threadPool.start(self.worker)
+        self.onFilesUpload(fileNames=fileNames)
             
