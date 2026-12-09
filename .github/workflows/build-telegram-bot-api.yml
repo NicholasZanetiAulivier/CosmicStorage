@@ -1,0 +1,39 @@
+# Builds the OFFICIAL tdlib/telegram-bot-api for Windows x64 (statically linked, a single .exe)
+# so nobody has to compile it locally. Run it from the Actions tab (workflow_dispatch), then download
+# the "telegram-bot-api-windows-x64" artifact and put telegram-bot-api.exe into ./bin/ of this repo.
+name: Build telegram-bot-api (Windows)
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "tdlib/telegram-bot-api git ref (branch/tag/commit)"
+        default: "master"
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - name: Clone telegram-bot-api (with the tdlib submodule)
+        shell: pwsh
+        run: git clone --recursive https://github.com/tdlib/telegram-bot-api.git src; git -C src checkout ${{ inputs.ref }}; git -C src submodule update --init --recursive
+      - name: Install dependencies (vcpkg)
+        shell: pwsh
+        run: C:\vcpkg\vcpkg.exe install gperf:x64-windows openssl:x64-windows-static zlib:x64-windows-static --no-print-usage
+      - name: Configure and build
+        shell: pwsh
+        run: |
+          cd src
+          mkdir build; cd build
+          cmake -A x64 -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake `
+            -DVCPKG_TARGET_TRIPLET=x64-windows-static `
+            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded ..
+          cmake --build . --target telegram-bot-api --config Release -j 4
+      - name: Collect
+        shell: pwsh
+        run: |
+          mkdir out
+          Copy-Item src\build\Release\telegram-bot-api.exe out\
+      - uses: actions/upload-artifact@v4
+        with:
+          name: telegram-bot-api-windows-x64
+          path: out/telegram-bot-api.exe
