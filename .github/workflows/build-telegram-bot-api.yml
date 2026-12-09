@@ -21,9 +21,15 @@ jobs:
       - name: Configure and build
         shell: pwsh
         run: |
+          #vcpkg installs gperf as a build tool but does not put it on PATH: find it and hand it to CMake
+          $gperf = Get-ChildItem -Path C:\vcpkg\installed, C:\vcpkg\packages -Recurse -Filter gperf.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $gperf) { throw "gperf.exe not found after vcpkg install" }
+          Write-Host "Using gperf at $($gperf.FullName)"
+          $env:PATH = "$($gperf.DirectoryName);$env:PATH"
           cd src
           mkdir build; cd build
           cmake -A x64 -DCMAKE_BUILD_TYPE=Release `
+            -DGPERF_EXECUTABLE="$($gperf.FullName)" `
             -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake `
             -DVCPKG_TARGET_TRIPLET=x64-windows-static `
             -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded ..
