@@ -2,8 +2,18 @@ from PySide6.QtWidgets import QWidget, QLineEdit, QPushButton, QLabel, QMessageB
 from PySide6.QtCore import Slot
 from core.signals import Signals
 from core.config import optionalReadConfig, writeConfig
+from core.logger import getLogger
+
+log = getLogger("ui")
 
 class StartUpWidget:
+    """Screen 1 (res/ui/startUp.ui): asks for the Telegram bot token and chat id.
+
+    This is a plain Python object that wraps the QWidget loaded from the .ui file (`loginPage`);
+    child widgets are looked up by their Designer objectName: botToken, chatId, startButton, title.
+    If both values are already saved in config.ini, show() skips straight to the explorer.
+    Sends Signals.START_UP_SUCCESS to the Application when the user may proceed.
+    """
 
     def __init__(self, loginPage: QWidget, sendSignal):
         # self.passwordHash = getenv("PASSWORD_HASH")
@@ -11,7 +21,7 @@ class StartUpWidget:
         # if not self.passwordHash:
         #     raise RuntimeError("PASSWORD_HASH must be set")
 
-        self.sendSignal = sendSignal
+        self.sendSignal = sendSignal    #callback: Application.signal
 
         self.page: QWidget = loginPage
         self.page.setWindowTitle("Start Up")
@@ -19,6 +29,7 @@ class StartUpWidget:
         self.chatId : QLineEdit = self.page.chatId
         self.botToken : QLineEdit = self.page.botToken
 
+        #Pre-fill the fields with whatever was saved last time
         chatId = optionalReadConfig("TELEGRAM", "CHAT_ID")
         self.chatId.setText( chatId if chatId != None else "")
 
@@ -32,7 +43,9 @@ class StartUpWidget:
 
     def show(self):
         self.page.show()
+        #Saved credentials -> skip this screen automatically
         if len(self.chatId.text()) > 0 and len(self.botToken.text()) > 0:
+            log.info("Saved Telegram credentials found, skipping the start-up screen")
             self.sendSignal(Signals.START_UP_SUCCESS)
 
     def close(self):
@@ -40,10 +53,12 @@ class StartUpWidget:
     
     @Slot()
     def handleStart(self):
+        """Start button: validate that both fields are filled, save them, continue."""
         if len(self.chatId.text()) > 0 and len(self.botToken.text()) > 0:
             writeConfig("TELEGRAM", "CHAT_ID", self.chatId.text())
             writeConfig("TELEGRAM", "BOT_TOKEN", self.botToken.text())
             self.sendSignal(Signals.START_UP_SUCCESS)
         else:
+            log.warning("Start-up rejected: bot token and chat id must both be filled")
             QMessageBox.critical(self.page, "Login Failed", "All fields must be filled before logging in!")
             self.title.setText("LOGIN FAILED!")

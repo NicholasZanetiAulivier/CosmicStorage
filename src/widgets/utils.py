@@ -1,3 +1,4 @@
+"""Qt helpers shared by the widgets: .ui loading, res/ paths and display formatting."""
 from PySide6.QtUiTools import QUiLoader
 from PySide6.QtWidgets import QApplication
 from PySide6.QtCore import QFile, QIODevice
@@ -7,6 +8,11 @@ from core.paths import resPath
 loader:QUiLoader = QUiLoader()
 
 def loadUiFile(source: str, width: int = 800, height: int = 600):
+    """Load a Designer .ui file into a QWidget (look children up by objectName, e.g. widget.table).
+
+    NOTE: also locks the window to width x height (setFixedSize), so the screens cannot be resized.
+    `source` must come from toResPath("ui/<name>.ui").
+    """
     file = QFile(source)
     if not file.open(QIODevice.ReadOnly):
         raise RuntimeError(f"Cannot open {source}: {file.errorString()}")
@@ -19,10 +25,12 @@ def loadUiFile(source: str, width: int = 800, height: int = 600):
 
 
 def toResPath(path: str):
+    """toResPath("icons/up.png") -> absolute path inside res/, correct in dev and in PyInstaller builds."""
     return resPath(path)
 
 
 def formatSize(size: int) -> str:
+    """Bytes -> '512 B', '3.3 MB' (1024-based)."""
     value = float(size)
     for unit in ("B", "KB", "MB", "GB"):
         if value < 1024:

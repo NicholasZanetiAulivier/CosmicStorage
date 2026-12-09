@@ -4,23 +4,32 @@ from PySide6.QtGui import QIcon
 from widgets.StartUpWidget import StartUpWidget
 from widgets.ExplorerWidget import ExplorerWidget
 from core.signals import Signals
+from core.logger import getLogger
 from widgets.utils import loadUiFile, toResPath
 
-class Application(QApplication):
+log = getLogger("app")
 
-    #Constants
+class Application(QApplication):
+    """The QApplication. Owns both screens and decides which one is visible.
+
+    Screen flow:  StartUpWidget  --Signals.START_UP_SUCCESS-->  ExplorerWidget
+    Screens never reference each other; they call the `sendSignal` callback they are given
+    (self.signal below) and this class reacts in signal().
+    """
+
+    #Constants: paths relative to res/ (resolved by toResPath, which handles PyInstaller)
     START_SRC: str = "ui/startUp.ui"
     EXPLORER_SRC: str = "ui/explorer.ui"
 
     loader:QUiLoader = QUiLoader()
 
-    #Managers
+    #Managers (class-level defaults; the instances are created in __init__)
     startUpWidget: StartUpWidget = None
     explorerWidget : ExplorerWidget = None
 
     def __init__(self, /, *, cursorFlashTime = ..., doubleClickInterval = ..., keyboardInputInterval = ..., wheelScrollLines = ..., startDragTime = ..., startDragDistance = ..., styleSheet = ..., autoSipEnabled = ...):
         super().__init__(cursorFlashTime=cursorFlashTime, doubleClickInterval=doubleClickInterval, keyboardInputInterval=keyboardInputInterval, wheelScrollLines=wheelScrollLines, startDragTime=startDragTime, startDragDistance=startDragDistance, styleSheet=styleSheet, autoSipEnabled=autoSipEnabled)
-        #Load screens
+        #Load screens from the Designer files; each widget class wraps one loaded .ui form
         startUp = loadUiFile(toResPath(Application.START_SRC), 400, 300)
         self.startUpWidget = StartUpWidget(startUp, self.signal)
         
@@ -34,11 +43,14 @@ class Application(QApplication):
         del Application.explorerWidget
 
     def signal(self, sig: int):
+        """Receives Signals.* events from the screens and switches screens."""
         match sig:
             case Signals.START_UP_SUCCESS:
+                log.info("Start-up finished, opening the explorer")
                 self.explorerWidget.show()
                 self.startUpWidget.close()
 
     def runApp(self):
+        """Show the first screen and enter the Qt event loop; returns the exit code."""
         self.startUpWidget.show()
         return self.exec()

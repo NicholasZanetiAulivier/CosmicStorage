@@ -1,15 +1,59 @@
+"""PyStore: stores files on Telegram (via the Bot API) with a local SQLite index.
+
+HOW IT WORKS
+  Upload:   a file is read in chunks of < 50 MB; each chunk is sent to a Telegram chat with
+            sendDocument. Telegram returns file ids, which are saved in the local database.
+            Nothing but those ids/metadata is kept locally, so db.sqlite3 IS the index of all files.
+  Explorer: files and folders form a tree (like Windows Explorer) stored in SQLite.
+
+RUN:  from the project root (the folder containing src/ and res/):   python src
+      (the working directory must be the project root, see core/paths.py)
+      More terminal output: set environment variable PYSTORE_LOG_LEVEL=DEBUG
+
+PROJECT MAP  (src/ is the import root, so modules import as `core.x`, `widgets.x`, `services.x`)
+  __main__.py                  entry point (this file)
+  core/logger.py               getLogger(topic): terminal logging, masks bot tokens
+  core/config.py               config.ini reader/writer (bot token + chat id)
+  core/paths.py                dev vs PyInstaller locations: resPath() for res/, dataDir() for the DB
+  core/signals.py              Signals enum: events widgets send to the Application
+  services/DatabaseService.py  ALL SQL: DatabaseManager (schema, migration, tree queries, addFile)
+  services/TelegramManager.py  thin Telegram Bot API client (sendDocument, getFile, ...)
+  widgets/GuiApplication.py    Application(QApplication): loads the two screens and switches between them
+  widgets/StartUpWidget.py     screen 1: asks for bot token + chat id (res/ui/startUp.ui)
+  widgets/ExplorerWidget.py    screen 2: file table, drag & drop / "+" upload, UploadWorker thread
+  widgets/utils.py             .ui loading, res paths, size/date formatting
+  res/ui/*.ui                  screens designed in pyside6-designer; widgets are looked up BY objectName
+                               (e.g. self.page.upButton), so keep those names when editing in Designer
+  res/sql/schema.sql           database schema (see the comments inside it)
+
+CONVENTIONS
+  * Keep the .ui files editable in Designer: build layout there, wire behaviour in Python.
+  * UI code never writes SQL; add a method to DatabaseManager instead.
+  * sqlite3 connections must not be shared between threads: each thread creates its own DatabaseManager().
+  * Long work (uploads) runs in a QRunnable on a QThreadPool; it reports back through Qt signals.
+  * Log important actions with core.logger.getLogger(); never log the bot token or Bot API URLs.
+"""
 from core.config import readOrCreateConfigFile
+from core.logger import getLogger
+from core.paths import dataDir, isFrozen
 import sys
-from widgets.GuiApplication import Application
+
+log = getLogger("app")
 
 def appInit():
     readOrCreateConfigFile()
 
 def main():
     appInit()
+    log.info("PyStore starting (%s build, data folder: %s)", "frozen" if isFrozen() else "development", dataDir())
+    #Imported here, not at the top: importing the GUI modules opens the database (ExplorerWidget has
+    #class-level DatabaseManager()/TelegramManager() objects), and the "starting" line above should be
+    #printed before that.
+    from widgets.GuiApplication import Application
     #Start App
     app = Application()
     returnCode = app.runApp()
+    log.info("PyStore exited with code %s", returnCode)
     sys.exit(returnCode)
 
 

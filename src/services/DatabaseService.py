@@ -1,3 +1,22 @@
+"""The ONLY place that talks to SQLite. Everything else calls DatabaseManager methods.
+
+DATA MODEL (full DDL + comments in res/sql/schema.sql)
+  nodes       one row per file OR directory, as a tree: parent_id -> parent directory.
+              id 1 is the root directory (name '', parent NULL). Names are unique per directory
+              and case-insensitive. Files carry size_bytes (sum of their parts) and mime_type.
+  file_parts  the Telegram pieces of a file: (file_id, part_order) -> tg_file_id, size, ...
+
+CONVENTIONS
+  * Paths are never stored; getPath(id) builds '/a/b/c.txt' with a recursive query, so
+    renaming/moving a directory is a single UPDATE on its row.
+  * Writes go through transaction() (see addFile/createDirectory); reads use self.connection directly.
+  * Rows are returned as plain dicts with the column names of `nodes` (+ 'location' for search hits).
+  * A sqlite3 connection cannot be used from two threads: the GUI thread has one
+    DatabaseManager (ExplorerWidget.db), each upload worker creates its own.
+  * Schema changes: edit res/sql/schema.sql (keep it idempotent), bump SCHEMA_VERSION, and add a
+    migration step in createTable() if existing databases need converting.
+  * The database file is the only index of what is stored on Telegram; losing it loses the file list.
+"""
 import mimetypes
 import re
 import shutil
@@ -7,7 +26,10 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePath
 
+from core.logger import getLogger
 from core.paths import dataDir, resPath
+
+log = getLogger("db")
 
 
 @dataclass(frozen=True)
@@ -43,6 +65,7 @@ class DatabaseManager:
         return dataDir() / DatabaseManager.DB_FILE
 
     def __init__(self):
+        """Open the database (creating/upgrading it if needed). Cheap when the schema is current."""
         self.connection = None
         self.createDB()
         self.createTable()
@@ -56,6 +79,7 @@ class DatabaseManager:
         path = DatabaseManager.dbPath()
         path.parent.mkdir(parents=True, exist_ok=True)
         self.connection = sqlite3.connect(path)
+        log.debug("Opened database %s", path)
         self.connection.row_factory = sqlite3.Row
         self.connection.execute("PRAGMA foreign_keys = ON")      # per-connection setting
         self.connection.create_function("REGEXP", 2, _regexp, deterministic=True)
@@ -66,15 +90,19 @@ class DatabaseManager:
         con = self.connection
         version = con.execute("PRAGMA user_version").fetchone()[0]
         if version >= DatabaseManager.SCHEMA_VERSION:
-            return
+            return                      #up to date: nothing to do (the common case)
 
         hasLegacy = version == 0 and con.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'files'"
         ).fetchone() is not None
 
         if hasLegacy:
+            #Keep a copy of the old file before touching it
             backup = DatabaseManager.dbPath().with_name(DatabaseManager.DB_FILE + '.v1.bak')
             shutil.copy2(DatabaseManager.dbPath(), backup)
+            log.info("Old (version 1) database found, backed it up to %s and migrating...", backup)
+        else:
+            log.info("Creating database schema (version %d)", DatabaseManager.SCHEMA_VERSION)
 
         with open(resPath(DatabaseManager.SCHEMA_FILE), encoding='utf-8') as f:
             schema = f.read()
@@ -95,7 +123,9 @@ class DatabaseManager:
                 self._copyLegacyData()
             con.execute(f"PRAGMA user_version = {DatabaseManager.SCHEMA_VERSION}")
             con.execute("COMMIT")
+            log.info("Database ready (schema version %d)", DatabaseManager.SCHEMA_VERSION)
         except BaseException:
+            log.error("Database setup/migration failed, rolled back")
             if con.in_transaction:
                 con.execute("ROLLBACK")
             raise
@@ -103,6 +133,12 @@ class DatabaseManager:
             con.isolation_level = ""
 
     def _copyLegacyData(self):
+        """Version 1 -> 2: copy old `legacy_files`/`legacy_file_parts` into nodes/file_parts.
+
+        Old rowid N becomes node id N+1 (id 1 is the new root); a NULL parent becomes the root.
+        Rows are processed by (layer, rowid) so parents are inserted before their children.
+        Illegal names are cleaned and duplicates get ' (2)'-style suffixes.
+        """
         con = self.connection
         rows = con.execute(
             "SELECT rowid, name, parent_id, created_at, is_directory FROM legacy_files ORDER BY layer, rowid"
@@ -140,6 +176,7 @@ class DatabaseManager:
         )
         con.execute("DROP TABLE legacy_file_parts")
         con.execute("DROP TABLE legacy_files")
+        log.info("Migrated %d old entries into the new tree", len(rows))
 
     @staticmethod
     def _legacyTimestamp(value) -> str:
@@ -153,6 +190,8 @@ class DatabaseManager:
     # -------------------------------------------------------------- low level
 
     def runQuery(self, query: str, args: tuple = None):
+        """Run any SQL and return all rows. Does NOT commit: call commit() after writes
+        (prefer the dedicated methods below / transaction() for writes)."""
         cursor = self.connection.cursor()
         try:
             if args is None:
@@ -186,7 +225,7 @@ class DatabaseManager:
     _NODE_COLUMNS = "id, parent_id, name, is_directory, size_bytes, mime_type, created_at, modified_at"
 
     def listChildren(self, parentId: int) -> list[dict]:
-        """Directory contents, folders first, then by name (case-insensitive)."""
+        """Direct children of a directory, folders first, then by name (case-insensitive)."""
         rows = self.connection.execute(
             f"SELECT {self._NODE_COLUMNS} FROM nodes WHERE parent_id = ? ORDER BY is_directory DESC, name",
             [parentId]
@@ -269,9 +308,11 @@ class DatabaseManager:
     def createDirectory(self, parentId: int, name: str) -> int:
         """Raises sqlite3.IntegrityError if the name is taken or invalid."""
         with self.transaction() as con:
-            return con.execute(
+            dirId = con.execute(
                 "INSERT INTO nodes (parent_id, name, is_directory) VALUES (?, ?, 1)", [parentId, name]
             ).lastrowid
+        log.info("Directory created: %s", self.getPath(dirId))
+        return dirId
 
     def addFile(self, parentId: int, name: str, mimeType: str | None, parts: list[FilePart]) -> int:
         """Register a fully uploaded file and its parts atomically.
@@ -280,13 +321,17 @@ class DatabaseManager:
         The file's size_bytes is filled in by the database from the parts.
         """
         with self.transaction() as con:
+            finalName = self._uniqueName(parentId, name)
+            if finalName != name:
+                log.info("Name '%s' already exists in that directory, using '%s'", name, finalName)
             fileId = con.execute(
                 "INSERT INTO nodes (parent_id, name, is_directory, mime_type) VALUES (?, ?, 0, ?)",
-                [parentId, self._uniqueName(parentId, name), mimeType]
+                [parentId, finalName, mimeType]
             ).lastrowid
             con.executemany(
                 "INSERT INTO file_parts (file_id, part_order, tg_file_id, tg_file_unique_id, tg_message_id, size_bytes) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
                 [(fileId, p.order, p.tgFileId, p.tgUniqueId, p.tgMessageId, p.size) for p in parts]
             )
-            return fileId
+        log.debug("Registered file id %d with %d part(s)", fileId, len(parts))
+        return fileId
