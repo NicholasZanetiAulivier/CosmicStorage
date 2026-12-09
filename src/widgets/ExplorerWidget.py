@@ -2,14 +2,13 @@ from PySide6.QtWidgets import QWidget, QLineEdit, QPushButton, QLabel, QFileDial
 from PySide6.QtCore import Qt, Slot, QRunnable, QThreadPool, QObject, QEvent, Signal
 from PySide6.QtGui import QIcon, QDragEnterEvent, QDragMoveEvent, QDragLeaveEvent, QDropEvent
 from core.signals import Signals
-from widgets.utils import toResPath
+from widgets.utils import toResPath, formatSize, formatTimestamp
 from functools import partial
-from services.DatabaseService import DatabaseManager
+from services.DatabaseService import DatabaseManager, FilePart
 from services.TelegramManager import TelegramManager
 from time import sleep
-from os.path import getsize
 from pathlib import Path
-from datetime import datetime
+import mimetypes
 
 class EventFilter(QObject):
 
@@ -41,54 +40,45 @@ class UploadWorker(QRunnable):
 
     FILE_PARTS_MAX_SIZE= 50000000
 
-    def __init__(self, files: list[str], parentId, layer):
+    def __init__(self, files: list[str], parentId: int):
         super().__init__()
         self.files = files
         self.parentId = parentId
-        self.layer = layer
         self.signals = WorkerSignals()
-        print(files, parentId, layer)
 
     @Slot()
     def run(self):
-        self.db : DatabaseManager = DatabaseManager()
-        self.tg : TelegramManager = TelegramManager()
-        for file in self.files:
-            currFile = open(file, 'rb')
-            currSize = getsize(file)
-            currName = Path(file).name
+        #Own connections: sqlite3 connections cannot be shared between threads
+        db : DatabaseManager = DatabaseManager()
+        tg : TelegramManager = TelegramManager()
+        try:
+            for file in self.files:
+                path = Path(file)
+                if not path.is_file():
+                    continue
 
-            newFileId = self.db.runQuery(
-                """
-                INSERT INTO files(name, layer, parent_id, created_at, is_directory) VALUES (?,?,?,?,?) RETURNING rowid
-                """,
-                [currName, self.layer, self.parentId, datetime.now(), False]
-            )[0][0]
-            
-            currSize
-            order = 1
-            while currSize > 0:
-                part = currFile.read(self.FILE_PARTS_MAX_SIZE)
-                currSize -= self.FILE_PARTS_MAX_SIZE
-                res = self.tg.sendDocument(part)
-                if res == None:
-                    raise RuntimeError("Unable to upload file")
+                #Upload every part first; the database only learns about the file once
+                #all parts are on Telegram, so a failed upload never leaves a half-file behind.
+                parts: list[FilePart] = []
+                with open(path, 'rb') as currFile:
+                    order = 1
+                    while True:
+                        chunk = currFile.read(self.FILE_PARTS_MAX_SIZE)
+                        if not chunk:
+                            break
+                        res = tg.sendDocument(chunk)
+                        if res == None:
+                            raise RuntimeError("Unable to upload file")
+                        result = res["result"]
+                        doc = result["document"]
+                        parts.append(FilePart(order, doc["file_id"], doc["file_unique_id"], result.get("message_id"), len(chunk)))
+                        order += 1
 
-                doc = res["result"]["document"]
-
-                self.db.runQuery(
-                    """
-                    INSERT INTO file_parts(file_id, part_id, part_unique_id, size_bytes, part_order) 
-                    VALUES(?,?,?,?,?)
-                    """,
-                    [newFileId, doc["file_id"], doc["file_unique_id"], doc["file_size"], order]
-                )
-                order += 1
-            self.db.commit()
-        del self.tg
-        del self.db
-        print("Docs finished uploading")
-        self.signals.finished.emit()
+                db.addFile(self.parentId, path.name, mimetypes.guess_type(path.name)[0], parts)
+        finally:
+            del tg
+            del db
+            self.signals.finished.emit()
 
 
 class ExplorerWidget:
@@ -120,8 +110,7 @@ class ExplorerWidget:
 
         self.table : QTableWidget = self.page.table
 
-        self.currentParent = None
-        self.currentLayer = 0
+        self.currentParent = DatabaseManager.ROOT_ID
 
         self.table.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
         self.table.setAcceptDrops(False)
@@ -133,65 +122,60 @@ class ExplorerWidget:
         self.loadFileList()
 
     def __del__(self):
-        currFile = open(DatabaseManager.DB_PATH, 'rb')
+        currFile = open(DatabaseManager.dbPath(), 'rb')
         self.tg.sendDocument(currFile)
         pass
 
     def onFilesUpload(self, fileNames):
         #File read one by one
         if fileNames:
-            self.worker = UploadWorker(files=fileNames, parentId = self.currentParent, layer = self.currentLayer)
+            self.worker = UploadWorker(files=fileNames, parentId = self.currentParent)
             self.worker.signals.finished.connect(self.loadFileList)
             self.threadPool.start(self.worker)
 
     @Slot()
     def loadFileList(self):
-        search = self.searchEdit.text()
-        res = None
-        if search == None or len(str(search)) <= 0:
-            res = ExplorerWidget.db.runQuery(
-                """
-                SELECT a.created_at, a.name as name, b.name as parent, a.layer, a.parent_id, a.is_directory, a.rowid 
-                FROM files a LEFT OUTER JOIN files b ON a.parent_id = b.rowid
-                WHERE a.layer = ? AND coalesce(a.parent_id,-1) = ?
-                """,
-                [self.currentLayer, self.currentParent if self.currentParent != None else -1]
-            )
+        search = self.searchEdit.text().strip()
+        searching = len(search) > 0
+        if searching:
+            rows = ExplorerWidget.db.search(search)
         else:
-            res = ExplorerWidget.db.runQuery(
-                """
-                SELECT a.created_at, a.name as name, b.name as parent, a.layer, a.parent_id, a.is_directory, a.rowid 
-                FROM files a LEFT OUTER JOIN files b ON a.parent_id = b.rowid
-                WHERE a.file_name REGEXP ?
-                """,
-                [search]
-            )
+            rows = ExplorerWidget.db.listChildren(self.currentParent)
 
+        self.pathEdit.setText(ExplorerWidget.db.getPath(self.currentParent))
+
+        headers = ["Name", "Size", "Type", "Date Added", "Location"]
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.table.setRowCount(len(res))
-        self.table.setColumnCount(3)
-        self.table.setHorizontalHeaderLabels(["File Name", "Add Date", "Directory"])
+        self.table.setRowCount(len(rows))
+        self.table.setColumnCount(len(headers))
+        self.table.setHorizontalHeaderLabels(headers)
+        self.table.setColumnHidden(4, not searching)   #Location only matters for search results
         self.table.verticalHeader().setVisible(False)
-        self.table.resizeColumnsToContents()
-        self.table.resizeRowsToContents()
         self.table.setAlternatingRowColors(True)
-        
-        for i in range(len(res)):
+
+        for i, row in enumerate(rows):
+            isDir = bool(row["is_directory"])
             flag = Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled
-            if(res[i][5]):
+            if isDir:
                 flag |= Qt.ItemFlag.ItemIsDropEnabled
             else:
                 flag |= Qt.ItemFlag.ItemIsDragEnabled
-            self.table.setItem(i, 0, QTableWidgetItem(str(res[i][1])))  #File name
-            self.table.item(i,0).setFlags(flag)
-            self.table.setItem(i, 1, QTableWidgetItem(str(res[i][0])) )  #Date
-            self.table.item(i,1).setFlags(flag)
-            self.table.setItem(i, 2, QTableWidgetItem(str(res[i][2])))  #Parent
-            self.table.item(i,2).setFlags(flag)
+
+            cells = [
+                row["name"],
+                "" if isDir else formatSize(row["size_bytes"]),
+                "Folder" if isDir else (row["mime_type"] or "File"),
+                formatTimestamp(row["created_at"]),
+                row.get("location", ""),
+            ]
+            for col, text in enumerate(cells):
+                item = QTableWidgetItem(text)
+                item.setFlags(flag)
+                item.setData(Qt.ItemDataRole.UserRole, row["id"])   #node id, for rename/open later
+                self.table.setItem(i, col, item)
 
         self.table.resizeColumnsToContents()
         self.table.resizeRowsToContents()
-        self.table.setAlternatingRowColors(True)
 
     def show(self):
         ExplorerWidget.tg.refreshIdentity()
@@ -229,4 +213,4 @@ class ExplorerWidget:
             fileNames = dialog.selectedFiles()
 
         self.onFilesUpload(fileNames=fileNames)
-            
+            

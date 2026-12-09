@@ -1,7 +1,8 @@
 from PySide6.QtUiTools import QUiLoader
 from PySide6.QtWidgets import QApplication
 from PySide6.QtCore import QFile, QIODevice
-import sys, os
+from datetime import datetime
+from core.paths import resPath
 
 loader:QUiLoader = QUiLoader()
 
@@ -18,9 +19,21 @@ def loadUiFile(source: str, width: int = 800, height: int = 600):
 
 
 def toResPath(path: str):
-    application_path = None
-    if getattr(sys, 'frozen', False):
-        application_path = sys._MEIPASS
-    else:
-        application_path = os.path.abspath(os.curdir)
-    return f"{application_path}/res/{path}"
+    return resPath(path)
+
+
+def formatSize(size: int) -> str:
+    value = float(size)
+    for unit in ("B", "KB", "MB", "GB"):
+        if value < 1024:
+            return f"{int(value)} {unit}" if unit == "B" else f"{value:.1f} {unit}"
+        value /= 1024
+    return f"{value:.1f} TB"
+
+
+def formatTimestamp(value: str) -> str:
+    """Database timestamps are UTC ISO 8601; show them in the local time zone."""
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone().strftime("%Y-%m-%d %H:%M")
+    except ValueError:
+        return str(value)
