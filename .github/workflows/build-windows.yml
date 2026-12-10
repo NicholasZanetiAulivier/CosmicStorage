@@ -1,0 +1,199 @@
+name: Build Windows release
+
+# Builds PyStore.exe with PyInstaller, zips it, and wraps the same files in an MSI (WiX).
+# The MSI never contains config.ini / db.sqlite3, so updates and uninstalls leave the user's data alone
+# (see installer/PyStore.wxs). A test step proves it by upgrading a real install.
+#
+# Runs on: tags like v1.2.3 (also publishes a GitHub Release), manual runs, and pull requests touching the build.
+#
+# Optional repository VARIABLE  BOTAPI_URL : URL of a zip (or the .exe itself) containing telegram-bot-api.exe.
+#   When set, it is bundled so local mode (2 GB parts) works out of the box. When unset, the build is cloud-mode
+#   only unless the user adds the binary themselves (see docs/LOCAL_BOT_API.md). The repo ships no binary.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version as x.y.z (default: 0.0.<run number>)"
+        required: false
+  pull_request:
+    paths:
+      - "src/**"
+      - "res/**"
+      - "requirements.txt"
+      - "installer/**"
+      - ".github/workflows/build-windows.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: write        # needed only to create the GitHub Release on tags
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Work out the version
+        id: ver
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          # MSI versions must be numeric x.y.z. Tag v1.2.3 / v1.2.3-beta -> 1.2.3.
+          $raw = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { $env:INPUT_VERSION }
+          if ($raw -match '(\d+)\.(\d+)\.(\d+)') {
+            $version = "$($Matches[1]).$($Matches[2]).$($Matches[3])"
+          } else {
+            $version = "0.0.$($env:GITHUB_RUN_NUMBER)"
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "Version: $version"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller pillow
+
+      - name: Make a Windows icon from res/icon.png
+        run: |
+          New-Item -ItemType Directory -Force build | Out-Null
+          python -c "from PIL import Image; Image.open('res/icon.png').convert('RGBA').save('build/icon.ico', sizes=[(256,256),(128,128),(64,64),(48,48),(32,32),(16,16)])"
+
+      - name: Fetch the local Bot API server (optional)
+        if: ${{ vars.BOTAPI_URL != '' }}
+        env:
+          BOTAPI_URL: ${{ vars.BOTAPI_URL }}
+        run: |
+          New-Item -ItemType Directory -Force bin | Out-Null
+          Invoke-WebRequest -Uri $env:BOTAPI_URL -OutFile bin/download.tmp
+          $magic = [IO.File]::ReadAllBytes((Resolve-Path bin/download.tmp))[0..1]
+          if ($magic[0] -eq 0x50 -and $magic[1] -eq 0x4B) {          # "PK": a zip archive
+            Expand-Archive bin/download.tmp -DestinationPath bin/extract -Force
+            $exe = Get-ChildItem bin/extract -Recurse -Filter telegram-bot-api.exe | Select-Object -First 1
+            if (-not $exe) { throw "telegram-bot-api.exe not found in the downloaded archive" }
+            Copy-Item $exe.FullName bin/telegram-bot-api.exe
+            Get-ChildItem $exe.DirectoryName -Filter *.dll | Copy-Item -Destination bin   # DLLs shipped next to it
+          } else {
+            Copy-Item bin/download.tmp bin/telegram-bot-api.exe                       # the URL points at the exe itself
+          }
+          Remove-Item bin/download.tmp, bin/extract -Recurse -Force -ErrorAction SilentlyContinue
+          Get-ChildItem bin
+
+      - name: Build PyStore.exe with PyInstaller
+        run: |
+          $pyArgs = @('--noconfirm', '--noconsole', '--name', 'PyStore', '--paths', 'src',
+                      '--icon', 'build/icon.ico', '--add-data', 'res;res')
+          if (Test-Path bin/telegram-bot-api.exe) {
+            $pyArgs += @('--add-binary', 'bin/telegram-bot-api.exe;bin')
+            "Bundling the local Bot API server"
+          } else {
+            "No telegram-bot-api.exe: building a cloud-mode-only package"
+          }
+          pyinstaller @pyArgs src/__main__.py
+          if (-not (Test-Path dist/PyStore/PyStore.exe)) { throw "PyStore.exe was not produced" }
+
+      - name: Make sure no user data got into the build
+        run: |
+          $bad = Get-ChildItem dist/PyStore -Recurse -Include config.ini, db.sqlite3 -ErrorAction SilentlyContinue
+          if ($bad) { $bad | ForEach-Object { Write-Error "Must not be shipped: $($_.FullName)" }; exit 1 }
+
+      - name: Zip the PyInstaller output
+        run: |
+          $zip = "PyStore-${{ steps.ver.outputs.version }}-win64.zip"
+          Compress-Archive -Path dist/PyStore -DestinationPath $zip
+          "ZIP_NAME=$zip" >> $env:GITHUB_ENV
+
+      - name: Install WiX
+        run: dotnet tool install --global wix --version 5.0.2
+
+      - name: Build the MSI
+        run: |
+          $msi = "PyStore-${{ steps.ver.outputs.version }}-win64.msi"
+          wix build installer/PyStore.wxs `
+            -d Version=${{ steps.ver.outputs.version }} `
+            -d SourceDir=dist/PyStore `
+            -arch x64 `
+            -sice ICE38 -sice ICE64 `
+            -o $msi
+          if (-not (Test-Path $msi)) { throw "MSI was not produced" }
+          "MSI_NAME=$msi" >> $env:GITHUB_ENV
+
+      - name: Check the MSI does not contain config.ini or db.sqlite3
+        run: |
+          $installer = New-Object -ComObject WindowsInstaller.Installer
+          $db   = $installer.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $installer, @((Resolve-Path $env:MSI_NAME).Path, 0))
+          $view = $db.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $db, @('SELECT FileName FROM File'))
+          $view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, $null) | Out-Null
+          $names = @()
+          while ($rec = $view.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $view, $null)) {
+            $names += $rec.GetType().InvokeMember('StringData', 'GetProperty', $null, $rec, 1)
+          }
+          "MSI contains $($names.Count) files"
+          $bad = $names | Where-Object { $_ -match 'config\.ini|db\.sqlite3' }
+          if ($bad) { throw "MSI must not contain user data files: $bad" }
+
+      - name: Upgrade test (data survives an update and an uninstall)
+        run: |
+          $installDir = Join-Path $env:LOCALAPPDATA 'Programs\PyStore'
+          $v = [version]'${{ steps.ver.outputs.version }}'
+          $next = "$($v.Major).$($v.Minor).$($v.Build + 1)"
+          wix build installer/PyStore.wxs -d Version=$next -d SourceDir=dist/PyStore -arch x64 -sice ICE38 -sice ICE64 -o upgrade-test.msi
+
+          function Run-Msi($msiArgs) {
+            $p = Start-Process msiexec.exe -ArgumentList $msiArgs -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "msiexec $msiArgs failed with exit code $($p.ExitCode)" }
+          }
+
+          Run-Msi "/i `"$((Resolve-Path $env:MSI_NAME).Path)`" /qn /l*v install.log"
+          if (-not (Test-Path "$installDir\PyStore.exe")) { throw "PyStore.exe not installed to $installDir" }
+
+          # What the app creates at run time
+          Set-Content "$installDir\config.ini" "[TELEGRAM]`nbot_token = test"
+          Set-Content "$installDir\db.sqlite3" "pretend database"
+
+          Run-Msi "/i `"$((Resolve-Path upgrade-test.msi).Path)`" /qn /l*v upgrade.log"
+          foreach ($f in 'config.ini', 'db.sqlite3') {
+            if (-not (Test-Path "$installDir\$f")) { throw "$f was removed by the upgrade" }
+          }
+          if ((Get-Content "$installDir\db.sqlite3") -ne 'pretend database') { throw "db.sqlite3 was changed by the upgrade" }
+          "Upgrade kept config.ini and db.sqlite3"
+
+          Run-Msi "/x `"$((Resolve-Path upgrade-test.msi).Path)`" /qn /l*v uninstall.log"
+          foreach ($f in 'config.ini', 'db.sqlite3') {
+            if (-not (Test-Path "$installDir\$f")) { throw "$f was removed by the uninstall" }
+          }
+          if (Test-Path "$installDir\PyStore.exe") { throw "PyStore.exe is still there after uninstall" }
+          "Uninstall kept config.ini and db.sqlite3"
+
+          Remove-Item upgrade-test.msi
+          Remove-Item $installDir -Recurse -Force
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: PyStore-${{ steps.ver.outputs.version }}-windows
+          path: |
+            ${{ env.ZIP_NAME }}
+            ${{ env.MSI_NAME }}
+            *.log
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: ${{ github.ref_type == 'tag' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ${{ env.ZIP_NAME }}
+            ${{ env.MSI_NAME }}
+          generate_release_notes: true

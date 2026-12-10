@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  PyStore MSI (WiX v4/v5 schema). Built by .github/workflows/build-windows.yml:
+    wix build installer/PyStore.wxs -d Version=1.2.3 -d SourceDir=dist\PyStore -o PyStore.msi
+
+  KEEPING USER DATA ON UPDATE / UNINSTALL
+    config.ini and db.sqlite3 are created by the app at run time, next to PyStore.exe (core/paths.py dataDir()).
+    They are deliberately NOT part of this package: Windows Installer only removes files it installed, so an
+    upgrade (MajorUpgrade below) replaces the program files and leaves these alone, and uninstall does too.
+    The same goes for the local server's `botapi/` working folder and a downloaded `bin/` folder. The <Exclude>
+    lines below make sure a stray copy in the build folder can never be shipped (and then overwritten/removed).
+    The install folder is only deleted if it ends up empty, so a folder that still holds user data stays.
+
+  PER-USER INSTALL
+    PyStore writes its data next to the exe, and a per-machine install under Program Files is not writable for a
+    normal user. So the package installs per user into %LocalAppData%\Programs\PyStore (no admin prompt).
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="PyStore"
+           Manufacturer="PyStore"
+           Version="$(Version)"
+           UpgradeCode="05B26BE0-559F-46FD-8CB1-7647EA2EDB14"
+           Scope="perUser"
+           Compressed="yes">
+
+    <!-- Same UpgradeCode + higher version = the old version is removed and the new one installed in one go. -->
+    <MajorUpgrade DowngradeErrorMessage="A newer version of PyStore is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsDir" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="PyStore" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="StartMenuDir" Name="PyStore" />
+    </StandardDirectory>
+
+    <!-- Everything PyInstaller produced (exe + _internal\...), harvested automatically. -->
+    <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
+      <Files Include="$(SourceDir)\**">
+        <Exclude Files="$(SourceDir)\config.ini" />
+        <Exclude Files="$(SourceDir)\db.sqlite3" />
+        <Exclude Files="$(SourceDir)\db.sqlite3.v1.bak" />
+        <Exclude Files="$(SourceDir)\botapi\**" />
+      </Files>
+    </ComponentGroup>
+
+    <ComponentGroup Id="Shortcuts">
+      <Component Id="StartMenuShortcut" Directory="StartMenuDir">
+        <Shortcut Id="PyStoreShortcut" Name="PyStore"
+                  Target="[INSTALLFOLDER]PyStore.exe" WorkingDirectory="INSTALLFOLDER" />
+        <RemoveFolder Id="RemoveStartMenuDir" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\PyStore" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <!-- Removes the install folder on uninstall, but only if it is empty (i.e. the user has no data in it). -->
+      <Component Id="InstallFolderCleanup" Directory="INSTALLFOLDER">
+        <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\PyStore" Name="InstallFolder" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="Main" Title="PyStore" Level="1">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentGroupRef Id="Shortcuts" />
+    </Feature>
+  </Package>
+</Wix>

@@ -40,6 +40,22 @@ for the code:
   executable**, because `_MEIPASS` may be a temporary folder in one-file builds.
 * `--noconsole` builds have no stdout; the logger then installs a `NullHandler`.
 
+## Release build (GitHub Actions)
+
+`.github/workflows/build-windows.yml` builds on `windows-latest`: PyInstaller (`PyStore.exe`, one-folder build) -> zip -> MSI
+(WiX, `installer/PyStore.wxs`). It runs on `v*` tags (and attaches the zip and MSI to a GitHub Release), on manual runs, and on
+pull requests that touch the build inputs.
+
+* **Version** comes from the tag (`v1.2.3` -> `1.2.3`), the manual input, or `0.0.<run number>`.
+* **Local server binary**: set the repository variable `BOTAPI_URL` (zip or exe containing `telegram-bot-api.exe`) to bundle it;
+  otherwise the package is cloud-mode only.
+* **User data is never packaged.** `config.ini` and `db.sqlite3` are created by the app next to the exe, are not in the MSI,
+  and are therefore left alone by upgrades and uninstalls. The workflow checks the MSI's file table and runs a real
+  install -> upgrade -> uninstall on the runner to prove it.
+* **Per-user install** into `%LocalAppData%\Programs\PyStore`, because the app writes its data next to the exe and Program Files
+  is not writable for normal users. A per-machine install would need `dataDir()` in `core/paths.py` to point at `%LocalAppData%`.
+* **Never change `UpgradeCode`** in the `.wxs`; it is what lets a new MSI replace an older one.
+
 ## Conventions
 
 These come from the docstrings in `__main__.py`, `DatabaseService.py` and `paths.py`:
