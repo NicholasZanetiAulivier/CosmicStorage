@@ -7,7 +7,7 @@ The official server (https://github.com/tdlib/telegram-bot-api) started with --l
 HOW IT IS USED
   * Credentials: the server needs an api_id / api_hash from https://my.telegram.org (config.ini,
     [TELEGRAM] API_ID / API_HASH, entered on the start-up screen). If they are empty, PyStore
-    silently stays in the old cloud mode (50 MB parts) -> isConfigured() is False.
+    silently stays in the cloud mode (20 MB parts) -> isConfigured() is False.
     Even with credentials saved, config.ini [TELEGRAM] LOCAL_MODE = false keeps the cloud mode.
   * ExplorerWidget.show() calls BotApiServer.start(); Application stops it on quit.
   * TelegramManager asks BotApiServer.url() for its base URL (http://127.0.0.1:<port>).
@@ -18,7 +18,7 @@ THE EXECUTABLE (nothing is compiled at runtime). findExecutable() looks, in orde
   3. <dataDir>/bin/     (next to the .exe / project root; also where downloads are stored)
   4. PATH
   5. download from config.ini [BOTAPI] DOWNLOAD_URL (a .zip or the .exe itself), saved into <dataDir>/bin/
-See docs/LOCAL_BOT_API.md for how to get a binary (a GitHub Actions workflow that builds it is included).
+See docs/LOCAL_BOT_API.md for how to get a binary (the project does not ship one).
 
 SECURITY: api_hash is passed through environment variables, not the command line. Only 127.0.0.1 is bound.
 """

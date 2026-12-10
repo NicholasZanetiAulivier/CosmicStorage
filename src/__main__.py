@@ -1,13 +1,17 @@
 """PyStore: stores files on Telegram (via the Bot API) with a local SQLite index.
 
 HOW IT WORKS
-  Upload:   a file is read in parts (up to ~2 GB with the local Bot API server, 50 MB otherwise); each part is sent to a Telegram chat with
-            sendDocument. Telegram returns file ids, which are saved in the local database.
+  Upload:   a file is read in parts (up to ~2 GB with the local Bot API server, 20 MB with the hosted API); each part is sent to a Telegram
+            chat with sendDocument. Telegram returns file ids, which are saved in the local database.
             Nothing but those ids/metadata is kept locally, so db.sqlite3 IS the index of all files.
+            On quit, a copy of db.sqlite3 is also uploaded to the chat as a backup (ExplorerWidget.backupDatabase).
   Explorer: files and folders form a tree (like Windows Explorer) stored in SQLite.
+            Implemented: listing, regex search, upload ("+" button / drag & drop) with a progress dialog.
+            Not wired to the UI yet: folder navigation ("up" button), creating folders, rename, delete, download
+            (the database layer and TelegramManager.downloadFile already support most of it).
 
 RUN:  from the project root (the folder containing src/ and res/):   python src
-      (the working directory must be the project root, see core/paths.py)
+      (the working directory must be the project root, see core/paths.py; needs Python 3.10+)
       More terminal output: set environment variable PYSTORE_LOG_LEVEL=DEBUG
 
 PROJECT MAP  (src/ is the import root, so modules import as `core.x`, `widgets.x`, `services.x`)
@@ -17,7 +21,7 @@ PROJECT MAP  (src/ is the import root, so modules import as `core.x`, `widgets.x
   core/paths.py                dev vs PyInstaller locations: resPath() for res/, dataDir() for the DB
   core/signals.py              Signals enum: events widgets send to the Application
   services/DatabaseService.py  ALL SQL: DatabaseManager (schema, migration, tree queries, addFile/addFiles)
-  services/BotApiServer.py     starts and stops the bundled local telegram-bot-api server (docs/LOCAL_BOT_API.md)
+  services/BotApiServer.py     starts and stops the local telegram-bot-api server (docs/LOCAL_BOT_API.md)
   services/TelegramManager.py  thin Telegram Bot API client (sendDocument, getFile, ...)
   widgets/GuiApplication.py    Application(QApplication): loads the two screens and switches between them
   widgets/StartUpWidget.py     screen 1: asks for bot token + chat id (res/ui/startUp.ui)

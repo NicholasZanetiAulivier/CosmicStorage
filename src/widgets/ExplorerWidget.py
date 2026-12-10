@@ -13,7 +13,7 @@ OVERVIEW
 UPLOAD FLOW  ("+" button or drag & drop)
   onFilesUpload(paths) -> ignored while an upload is running (self.uploading); otherwise the progress
     dialog opens (modal) and UploadWorker(paths, currentParent) starts on self.threadPool
-    for each file: stream one part (<= ~2 GB local, 50 MB cloud) -> TelegramManager.sendDocumentPart -> collect FilePart
+    for each file: stream one part (<= ~2 GB local, 20 MB cloud) -> TelegramManager.sendDocumentPart -> collect FilePart
                    (progress signals feed the dialog's two bars; Cancel aborts the stream)
     after ALL files are on Telegram: DatabaseManager.addFiles() stores the whole batch in ONE transaction.
     If the user cancels, nothing is written, not even the files that were already uploaded.
@@ -24,7 +24,9 @@ STATE: self.currentParent is the id of the directory being shown (DatabaseManage
 The toolbar's "Start Up" button (backButton) sends Signals.GO_TO_START_UP; Application then shows the
 start-up screen again. It is disabled while an upload runs.
 
-Folder navigation / creation / rename / download are not wired to the UI yet (the database
+On quit (Application.aboutToQuit) backupDatabase() uploads db.sqlite3 to the chat, if Telegram was connected.
+
+Folder navigation (the "up" button is a TODO) / creation / rename / download are not wired to the UI yet (the database
 layer already supports them: createDirectory, getPath, getParts, ...).
 """
 from PySide6.QtWidgets import QWidget, QLineEdit, QPushButton, QLabel, QFileDialog, QTableWidgetItem, QTableWidget, QAbstractItemView
@@ -435,9 +437,11 @@ class ExplorerWidget:
                 log.error("Local Bot API server unavailable: %s", e)
                 raise
         elif not localModeEnabled():
-            log.warning("Local mode is switched off (LOCAL_MODE = false in config.ini): using the hosted Bot API (50 MB upload / 20 MB download limit)")
+            log.info("Cloud mode (local mode unticked on the start-up screen): using the hosted Bot API, 20 MB parts")
         else:
-            log.warning("No API ID/Hash saved: using the hosted Bot API (50 MB upload / 20 MB download limit)")
+            log.warning("Local mode is on but no API ID/Hash is saved: using the hosted Bot API, 20 MB parts")
+        mode = "Local mode: parts up to 2 GB" if BotApiServer.isConfigured() else "Cloud mode: 20 MB parts"
+        self.page.setWindowTitle(f"Files Explorer - {mode}")
         log.info("Connecting to Telegram...")
         attempts = 100
         while not ExplorerWidget.tg.getAuth():

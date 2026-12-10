@@ -1,6 +1,90 @@
-To build exe, run
+# PyStore
+
+A desktop app (Python + PySide6) that uses **Telegram as cloud storage**. Files are split into parts,
+sent to a Telegram chat through a bot, and indexed in a local SQLite database (`db.sqlite3`) that
+forms a folder tree like Windows Explorer.
+
+## Status
+
+| Feature | State |
+|---|---|
+| Start-up screen (bot token, chat id, optional API ID/Hash) | done |
+| File list, regex search over names | done |
+| Upload via **+** button or drag & drop, with progress dialog and Cancel | done |
+| Large files: up to ~2 GB per part with the local Bot API server, 20 MB parts with the hosted API | done |
+| Database backup uploaded to the chat on quit | done |
+| Folder navigation ("up" button), create folder, rename, delete, **download** | not in the UI yet (database layer and `TelegramManager.downloadFile` exist) |
+| Uploading folders | not supported (skipped and counted as failed) |
+
+## Requirements
+
+* Python 3.10+
+* `pip install -r requirements.txt` (PySide6, requests)
+* A Telegram bot token from [@BotFather](https://t.me/BotFather) and the id of the chat the bot posts into
+* Optional, for files over 20 MB parts: an API ID / API Hash from <https://my.telegram.org> and the
+  `telegram-bot-api` server binary. See [docs/LOCAL_BOT_API.md](docs/LOCAL_BOT_API.md).
+
+## Run
+
+From the project root (the folder containing `src/` and `res/`):
+
+```
+python src
+```
+
+On first start enter the bot token and chat id (and optionally API ID/Hash). They are saved to
+`config.ini` and the start-up screen is skipped on later runs; the **Start Up** button in the explorer
+brings it back. For more terminal output set `PYSTORE_LOG_LEVEL=DEBUG`.
+
+`config.ini` and `db.sqlite3` are created in the project root (next to the `.exe` in a built app).
+**`db.sqlite3` is the only index of what is stored on Telegram. Keep it safe.** A copy is uploaded to
+the chat whenever the app is closed normally.
+
+## Modes
+
+| | Local mode | Cloud mode |
+|---|---|---|
+| Needs | API ID/Hash, `telegram-bot-api` binary, bot logged out of the hosted API | bot token only |
+| Part size | up to ~2 GB | 20 MB |
+| Switch | **Local Bot API server** checkbox on the start-up screen (`[TELEGRAM] local_mode = true`) plus credentials | untick the checkbox (`local_mode = false`) |
+
+`local_mode` defaults to `true`, so the start-up checkbox is ticked on a fresh install and asks for the API ID/Hash
+(untick it to use cloud mode). The explorer's window title shows which mode is active. Details and `config.ini` reference: [docs/LOCAL_BOT_API.md](docs/LOCAL_BOT_API.md).
+
+## Project layout
+
+```
+src/
+  __main__.py              entry point; its docstring is the developer overview
+  core/                    config.ini, logging, paths (dev vs PyInstaller), app signals
+  services/
+    DatabaseService.py     all SQL (tree of nodes + file parts, schema migration)
+    TelegramManager.py     Telegram Bot API client (sendDocument, getFile, ...)
+    BotApiServer.py        runs the local telegram-bot-api server as a child process
+  widgets/                 PySide6 screens: start-up, explorer, upload progress dialog
+res/
+  ui/*.ui                  screens designed in Qt Designer (widgets are looked up by objectName)
+  sql/schema.sql           database schema (version 2)
+  icon.png, icons/
+docs/LOCAL_BOT_API.md      local server setup, building, config reference, test checklist
+```
+
+## Build an exe (Windows)
+
 ```
 python -m pip install -r requirements.txt
 python -m pip install pyinstaller
-pyinstaller src/__main__.py --add-data res/*;res
+pyinstaller --noconsole --name PyStore --paths src ^
+  --add-data "res;res" ^
+  --add-binary "bin/telegram-bot-api.exe;bin" ^
+  src/__main__.py
 ```
+
+Leave out `--add-binary` for a cloud-mode-only build. See
+[docs/LOCAL_BOT_API.md](docs/LOCAL_BOT_API.md) for details.
+
+## Database
+
+SQLite, schema version 2: a `nodes` table (files and folders as an adjacency-list tree, root id 1) and
+`file_parts` (Telegram `file_id` of every part). Databases from the older version 1 are migrated
+automatically on first start; the original is kept as `db.sqlite3.v1.bak`.

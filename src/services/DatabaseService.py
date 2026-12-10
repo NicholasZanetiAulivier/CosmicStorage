@@ -16,6 +16,9 @@ CONVENTIONS
   * Schema changes: edit res/sql/schema.sql (keep it idempotent), bump SCHEMA_VERSION, and add a
     migration step in createTable() if existing databases need converting.
   * The database file is the only index of what is stored on Telegram; losing it loses the file list.
+    ExplorerWidget.backupDatabase() uploads a copy to the chat on quit.
+  * Upgrading: a version-1 database (tables `files`/`file_parts`) is migrated to version 2 on first open;
+    the original is kept as db.sqlite3.v1.bak.
 """
 import mimetypes
 import re
@@ -34,7 +37,7 @@ log = getLogger("db")
 
 @dataclass(frozen=True)
 class FilePart:
-    """One <50 MB chunk of a file as stored on Telegram."""
+    """One chunk of a file as stored on Telegram (up to ~2 GB in local mode, 20 MB in cloud mode)."""
     order: int              # 1-based position inside the file
     tgFileId: str
     tgUniqueId: str

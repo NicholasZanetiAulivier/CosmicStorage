@@ -45,7 +45,7 @@ def cleanApiId(text: str) -> str:
 def validateApiCredentials(apiId: str, apiHash: str):
     """Return (state, message). state is 'ok', 'warn' or 'error'; only 'ok' may be saved."""
     if not apiId and not apiHash:
-        return "warn", "Enter your API ID and API Hash, or untick the box to stay in cloud mode."
+        return "warn", "Local mode needs an API ID and API Hash. Enter them, or untick the box to use cloud mode (20 MB parts)."
     if not apiId:
         return "warn", "API ID is missing."
     if not apiId.isdigit():
@@ -69,6 +69,9 @@ class StartUpWidget:
         showHashButton, getApiButton, howToButton, apiStatus      (API helpers)
     If both bot values are already saved in config.ini, show() skips straight to the explorer
     (unless the user came back from the explorer: show(skipIfSaved=False)).
+    The "Local Bot API server" checkbox (apiGroup) mirrors config.ini [TELEGRAM] LOCAL_MODE: ticked = local mode
+    (API ID/Hash required), unticked = cloud mode (saved credentials are kept). The status line under the form always
+    says which mode will be used and why.
     Sends Signals.START_UP_SUCCESS to the Application when the user may proceed.
     """
 
@@ -102,7 +105,8 @@ class StartUpWidget:
         savedApiHash = (optionalReadConfig("TELEGRAM", "API_HASH") or "").strip()
         self.apiId.setText(savedApiId)
         self.apiHash.setText(savedApiHash)
-        self.apiGroup.setChecked(bool(savedApiId and savedApiHash))     #saved credentials -> 2 GB mode is on
+        self.apiGroup.setTitle("Local Bot API server: files up to 2 GB")
+        self.apiGroup.setChecked(localModeEnabled())     #the box IS the LOCAL_MODE switch (config.ini)
 
         self.showHashButton : QToolButton = self.page.showHashButton
         self.showHashButton.toggled.connect(self.handleShowHash)
@@ -146,12 +150,17 @@ class StartUpWidget:
         of e.g. LOCAL_MODE is picked up (what is typed in the fields is kept)."""
         if not skipIfSaved:
             readOrCreateConfigFile()
+            self.apiGroup.setChecked(localModeEnabled())
             self.updateApiStatus()
         self.page.show()
         self.page.raise_()
         self.page.activateWindow()
-        #Saved credentials -> skip this screen automatically
+        #Saved credentials -> skip this screen automatically, unless that would hide a problem:
+        #local mode is wanted but there is no API ID/Hash, so the user has to see the warning.
         if skipIfSaved and len(self.chatId.text()) > 0 and len(self.botToken.text()) > 0:
+            if localModeEnabled() and not self.hasSavedApiCredentials():
+                log.warning("Local mode is on but no API ID/Hash is saved: staying on the start-up screen")
+                return
             log.info("Saved Telegram credentials found, skipping the start-up screen")
             self.sendSignal(Signals.START_UP_SUCCESS)
 
@@ -159,6 +168,10 @@ class StartUpWidget:
         self.page.setVisible(False)
 
     # ---- API ID / API Hash helpers -------------------------------------------------------------
+
+    @staticmethod
+    def hasSavedApiCredentials() -> bool:
+        return bool((optionalReadConfig("TELEGRAM", "API_ID") or "").strip() and (optionalReadConfig("TELEGRAM", "API_HASH") or "").strip())
 
     def currentApiValues(self):
         """(api_id, api_hash) from the fields, cleaned of whitespace / pasted labels."""
@@ -179,13 +192,10 @@ class StartUpWidget:
     @Slot()
     def updateApiStatus(self, *_):
         if not self.apiGroup.isChecked():
-            self.setStatus("neutral", "Cloud mode: files are stored in 50 MB parts.")
+            self.setStatus("neutral", "Cloud mode: files are stored in 20 MB parts. Tick the box to use the local server for files up to 2 GB.")
             return
         apiId, apiHash = self.currentApiValues()
-        state, message = validateApiCredentials(apiId, apiHash)
-        if state == "ok" and not localModeEnabled():
-            state, message = "warn", "Local mode is switched off (LOCAL_MODE = false in config.ini): cloud mode is used. Your API credentials are kept."
-        self.setStatus(state, message)
+        self.setStatus(*validateApiCredentials(apiId, apiHash))
 
     @Slot()
     def tidyApiFields(self):
@@ -241,11 +251,10 @@ class StartUpWidget:
                 QMessageBox.critical(self.page, "Invalid API credentials", message)
                 (self.apiId if not apiId.isdigit() else self.apiHash).setFocus()
                 return
-        else:
-            apiId = apiHash = ""        #box unticked: empty values = cloud mode (50 MB parts)
-
+            writeConfig("TELEGRAM", "API_ID", apiId)
+            writeConfig("TELEGRAM", "API_HASH", apiHash)
+        #Box unticked = cloud mode (20 MB parts). Saved API credentials are left alone so ticking the box later is easy.
+        writeConfig("TELEGRAM", "LOCAL_MODE", "true" if self.apiGroup.isChecked() else "false")
         writeConfig("TELEGRAM", "CHAT_ID", self.chatId.text())
         writeConfig("TELEGRAM", "BOT_TOKEN", self.botToken.text())
-        writeConfig("TELEGRAM", "API_ID", apiId)
-        writeConfig("TELEGRAM", "API_HASH", apiHash)
         self.sendSignal(Signals.START_UP_SUCCESS)

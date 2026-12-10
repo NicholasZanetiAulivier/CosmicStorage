@@ -176,7 +176,7 @@ QPushButton#startButton:pressed { background: #188ac4; }</string>
    <item>
     <widget class="QGroupBox" name="apiGroup">
      <property name="title">
-      <string>Large files up to 2 GB (optional)</string>
+      <string>Local Bot API server: files up to 2 GB</string>
      </property>
      <property name="checkable">
       <bool>true</bool>
@@ -320,7 +320,7 @@ QPushButton#startButton:pressed { background: #188ac4; }</string>
       </size>
      </property>
      <property name="text">
-      <string>Cloud mode: files are stored in 50 MB parts.</string>
+      <string>Cloud mode: files are stored in 20 MB parts.</string>
      </property>
      <property name="wordWrap">
       <bool>true</bool>

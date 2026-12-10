@@ -7,7 +7,8 @@ returned `file_id` is what the database keeps for later download.
 TWO MODES (chosen automatically, see services/BotApiServer.py)
   * LOCAL: API_ID/API_HASH are saved -> talks to the bundled `telegram-bot-api --local` server on
            127.0.0.1. Parts may be ~2 GB, downloads are unlimited and getFile returns a path on disk.
-  * CLOUD: no API_ID/API_HASH -> https://api.telegram.org. Uploads <= 50 MB, downloads <= 20 MB.
+  * CLOUD: no API_ID/API_HASH, or [TELEGRAM] LOCAL_MODE = false -> https://api.telegram.org. Telegram allows uploads <= 50 MB
+           but downloads only <= 20 MB, so parts are 20 MB (CLOUD_PART_SIZE) to stay downloadable.
 
 Methods return the parsed JSON dict on success and None (sendDocument/getChat) on HTTP errors,
 except sendMessage which raises. Network failures (no internet etc.) raise `requests` exceptions.
@@ -31,7 +32,7 @@ from services.BotApiServer import BotApiServer
 
 log = getLogger("telegram")
 
-CLOUD_PART_SIZE = 20_000_000        #hosted Bot API: 20 MB upload limit
+CLOUD_PART_SIZE = 20_000_000        #hosted Bot API: uploads could be 50 MB, but downloads are limited to 20 MB, so parts are 20 MB
 LOCAL_PART_SIZE = 2_000_000_000     #local Bot API server: 2000 MB upload limit (kept below 2000 MiB)
 CLOUD_HOST = "https://api.telegram.org"
 
@@ -39,7 +40,7 @@ CLOUD_HOST = "https://api.telegram.org"
 class _Slice:
     """Read-only view of at most `size` bytes of an open file, from its current position.
 
-    Lets requests_toolbelt stream one part of a huge file without loading it into memory.
+    Lets one part of a huge file be streamed without loading the whole file into memory.
     """
 
     def __init__(self, fp, size: int):

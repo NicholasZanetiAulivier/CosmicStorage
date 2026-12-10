@@ -14,12 +14,18 @@ only place that writes; TelegramManager and StartUpWidget read.
 Local Bot API mode adds API_ID / API_HASH to [TELEGRAM] (from https://my.telegram.org) and an optional
 [BOTAPI] section: EXE_PATH, DOWNLOAD_URL, PORT (see services/BotApiServer.py).
 
-    LOCAL_MODE = true | false     (in [TELEGRAM]; written with the default `true` when missing)
-        Master switch for local mode. With `false` the cloud API (small parts) is used even though
+    LOCAL_MODE = true | false     (in [TELEGRAM])
+        Master switch for local mode. With `false` the cloud API (20 MB parts) is used even though
         API_ID and API_HASH are saved, so the credentials can stay in the file. Read via localModeEnabled().
+        When the key is missing, readOrCreateConfigFile() writes `LOCAL_MODE = true`.
+        The start-up screen's "Local Bot API server" checkbox shows and edits this value. Local mode wanted but
+        API_ID/API_HASH missing is NOT silently treated as cloud mode in the UI: the start-up screen stays open
+        (no auto-skip) and asks for the credentials or for the box to be unticked.
 
-NOTE (old): CONFIG_FILE used to live in sys._MEIPASS when frozen; it is now in core.paths.dataDir(), unlike the database (core.paths.dataDir()).
-In one-file PyInstaller builds that folder is temporary, so settings would not survive a restart.
+configparser lower-cases key names, so the saved file shows e.g. `bot_token`; lookups are case-insensitive.
+
+Location: config.ini lives in core.paths.dataDir(), next to db.sqlite3 (the project root in development, the
+folder of the .exe in a frozen build). It used to be in sys._MEIPASS, which is temporary in one-file builds.
 Values are secrets: never log them (only log that a section/key was written).
 """
 import configparser, sys, os
@@ -44,7 +50,7 @@ def readOrCreateConfigFile():
         log.debug("Loaded config from %s (sections: %s)", CONFIG_FILE, configuration.sections())
     configuration.read(CONFIG_FILE)
     if optionalReadConfig("TELEGRAM", "LOCAL_MODE") is None:
-        writeConfig("TELEGRAM", "LOCAL_MODE", "false")       #make the switch visible in config.ini
+        writeConfig("TELEGRAM", "LOCAL_MODE", "true")        #make the switch visible in config.ini
 
 def optionalReadConfig(section: str, key: str):
     """Return the stored string, or None if the section/key is missing (never raises)."""
@@ -90,7 +96,7 @@ def writeConfig(section: str, key: str, val):
         return False
 
 def writeConfigFile():
-    """Legacy helper, not used anywhere: writes the settings to 'FILE.INI' in the working directory."""
+    """Legacy helper, not used anywhere (candidate for removal): writes the settings to 'FILE.INI' in the working directory."""
     global configuration
     with open('FILE.INI', 'w') as configfile:
         configuration.write(configfile)

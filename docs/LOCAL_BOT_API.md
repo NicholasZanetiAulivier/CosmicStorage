@@ -5,17 +5,26 @@ as a hidden child process (`--local` mode). Limits go from 50 MB upload / 20 MB 
 **2000 MB upload / unlimited download**. Parts are streamed from disk (no RAM use) and downloads
 are moved from the server's folder instead of being sent over HTTP.
 
-If no API ID/Hash is saved, PyStore keeps using the hosted API (old behaviour, 50 MB parts).
+If no API ID/Hash is saved, PyStore uses the hosted API instead. Uploads are then split into **20 MB
+parts** (Telegram would accept 50 MB uploads, but hosted downloads are capped at 20 MB, so bigger parts
+could not be fetched back).
+
+> **Note:** `[TELEGRAM] LOCAL_MODE` is the master switch and defaults to `true`. The start-up screen's
+> **Local Bot API server** checkbox shows and edits it: ticked = local mode (API ID/Hash required), unticked =
+> cloud mode (saved credentials are kept). If local mode is on but no credentials are saved, the start-up
+> screen is not skipped and the status line asks for them. The explorer's window title shows the active mode.
 
 ## What the developer must do once
 
-1. **Get `telegram-bot-api.exe`.** The official project publishes no binaries and it cannot be
-   installed with pip, so it must be built once. No local toolchain is needed:
-   GitHub -> *Actions* -> **Build telegram-bot-api (Windows)** -> *Run workflow*, then download the
-   `telegram-bot-api-windows-x64` artifact. (Alternatives: build it yourself per the upstream README,
-   or point `[BOTAPI] DOWNLOAD_URL` in config.ini at a zip/exe you host or trust.)
-2. Put it at `bin/telegram-bot-api.exe` in the project root.
-3. `pip install -r requirements.txt`  (new dependency: `requests-toolbelt`).
+1. **Get `telegram-bot-api` (`telegram-bot-api.exe` on Windows).** The official project publishes no
+   binaries and it cannot be installed with pip, so build it once following the
+   [upstream instructions](https://github.com/tdlib/telegram-bot-api#installation), or point
+   `[BOTAPI] DOWNLOAD_URL` in config.ini at a zip/exe you host or trust (it is downloaded once into `bin/`).
+   This repository does not include a build workflow or a binary.
+2. Put it at `bin/telegram-bot-api.exe` in the project root (or leave it on your `PATH`, or set
+   `[BOTAPI] EXE_PATH`). PyStore looks in this order: `EXE_PATH`, `<bundle>/bin/`, `<project or exe folder>/bin/`,
+   `PATH`, then `DOWNLOAD_URL`.
+3. `pip install -r requirements.txt` (PySide6 and requests; Python 3.10+).
 
 ## Building the PyInstaller exe
 
@@ -25,9 +34,9 @@ pyinstaller --noconsole --name PyStore --paths src ^
   --add-binary "bin/telegram-bot-api.exe;bin" ^
   src/__main__.py
 ```
-(add `--onefile` if you use it). The server is found in `<bundle>/bin/` automatically. config.ini,
-db.sqlite3 and the server's `botapi/` working folder live next to the exe (config.ini used to be in the
-temp folder; it was moved so settings survive restarts). Antivirus tools sometimes flag bundled
+(add `--onefile` if you use it; on Linux/macOS use `:` instead of `;` in `--add-data`/`--add-binary`).
+The server is found in `<bundle>/bin/` automatically. config.ini, db.sqlite3 and the server's `botapi/`
+working folder live next to the exe, so settings and the file index survive restarts. Antivirus tools sometimes flag bundled
 server binaries; this is a false positive, but you may need an exclusion.
 
 ## What each user must do once
@@ -39,7 +48,7 @@ server binaries; this is a false positive, but you may need an exclusion.
    `https://api.telegram.org/bot<TOKEN>/logOut`
    then wait ~10 minutes. Afterwards the bot works only through local servers
    (to go back to the hosted API, clear API ID/Hash, and call `/close` on the local server first).
-   Stored `file_id`s keep working.
+   Stored `file_id`s keep working. The start-up screen has a *How to* button with these steps.
 
 ## config.ini reference
 
@@ -48,28 +57,34 @@ server binaries; this is a false positive, but you may need an exclusion.
 bot_token = ...
 chat_id = ...
 api_id = 123456
-api_hash = abcdef...
+api_hash = abcdef...     ; 32 hex characters
+local_mode = true        ; false = cloud mode (credentials stay saved); written as true when missing; set by the start-up checkbox
 
 [BOTAPI]            ; all optional
 exe_path = C:\tools\telegram-bot-api.exe
 download_url = https://example.com/telegram-bot-api.zip
-port = 8081         ; default: a random free port on 127.0.0.1
+port = 8081         ; default: a random free port on 127.0.0.1 (the server only binds 127.0.0.1)
 ```
 
 Server log: `botapi/server.log`. Terminal logging topic: `botapi` (`PYSTORE_LOG_LEVEL=DEBUG` for more).
 
-## Quick manual test (nothing was run in development)
+## Manual test checklist (verified)
 
-1. Enter token, chat id, API ID/Hash, press Start. Log should show "Local Bot API server is ready"
+These checks were run by the maintainer and pass. Repeat them after changing the upload or server code.
+
+1. Enter token, chat id, API ID/Hash, press Start. Log shows "Local Bot API server is ready"
    then "Telegram bot connected". If `getMe` fails with 401/404, the `/logOut` step is missing or the
    10 minutes have not passed.
-2. Upload a 300 MB file: log should say "1 part(s)". A 3 GB file should be 2 parts.
-3. Closing the app must also close `telegram-bot-api.exe` (check Task Manager).
+2. Upload a 300 MB file: log says "1 part(s)". A 3 GB file is 2 parts. While a part is in flight the progress
+   bar is a busy indicator with an elapsed timer; it only advances when Telegram confirms a part.
+3. Closing the app also closes `telegram-bot-api.exe` (check Task Manager). On quit a copy of `db.sqlite3` is
+   uploaded to the chat as a backup.
 4. `TelegramManager().downloadFile(file_id, "out.bin")` downloads a part (UI download is not wired yet).
 
-## Known caveats
+## Known limitations
 
-* Untested here: the code was written without running it. The CI recipe follows upstream's vcpkg build
-  instructions but may need tweaks on first run.
-* `FilePart` sizes of old (50 MB) uploads are unaffected; new uploads just use bigger parts.
-* Quitting while an upload runs cancels it (same as before).
+* Downloading, folder navigation, creating folders, rename and delete are not in the UI yet (see README).
+* Cancelling an upload writes nothing to the database; parts already sent stay on Telegram as unreferenced
+  messages.
+* `FilePart` sizes of old (cloud) uploads are unaffected; new local-mode uploads just use bigger parts.
+* Antivirus tools sometimes flag bundled server binaries (false positive); an exclusion may be needed.
