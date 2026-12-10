@@ -103,13 +103,14 @@ jobs:
         run: dotnet tool install --global wix --version 5.0.2
 
       - name: Build the MSI
+        # -sval skips ICE validation: per-user packages trigger ICE38/ICE64 warnings, and `wix build` has no -sice switch.
         run: |
           $msi = "PyStore-${{ steps.ver.outputs.version }}-win64.msi"
           wix build installer/PyStore.wxs `
             -d Version=${{ steps.ver.outputs.version }} `
             -d SourceDir=dist/PyStore `
             -arch x64 `
-            -sice ICE38 -sice ICE64 `
+            -sval `
             -o $msi
           if (-not (Test-Path $msi)) { throw "MSI was not produced" }
           "MSI_NAME=$msi" >> $env:GITHUB_ENV
@@ -133,7 +134,7 @@ jobs:
           $installDir = Join-Path $env:LOCALAPPDATA 'Programs\PyStore'
           $v = [version]'${{ steps.ver.outputs.version }}'
           $next = "$($v.Major).$($v.Minor).$($v.Build + 1)"
-          wix build installer/PyStore.wxs -d Version=$next -d SourceDir=dist/PyStore -arch x64 -sice ICE38 -sice ICE64 -o upgrade-test.msi
+          wix build installer/PyStore.wxs -d Version=$next -d SourceDir=dist/PyStore -arch x64 -sval -o upgrade-test.msi
 
           function Run-Msi($msiArgs) {
             $p = Start-Process msiexec.exe -ArgumentList $msiArgs -Wait -PassThru
