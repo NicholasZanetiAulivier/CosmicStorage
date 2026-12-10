@@ -6,9 +6,11 @@ HOW IT WORKS
             Nothing but those ids/metadata is kept locally, so db.sqlite3 IS the index of all files.
             On quit, a copy of db.sqlite3 is also uploaded to the chat as a backup (ExplorerWidget.backupDatabase).
   Explorer: files and folders form a tree (like Windows Explorer) stored in SQLite.
-            Implemented: listing, regex search, upload ("+" button / drag & drop) with a progress dialog.
-            Not wired to the UI yet: folder navigation ("up" button), creating folders, rename, delete, download
-            (the database layer and TelegramManager.downloadFile already support most of it).
+            Implemented: folder/file icons, opening folders (double-click / Enter), up button (blocked at the root),
+            path box, new folder (button, Ctrl+Shift+N, right-click), regex search, upload into the folder being viewed
+            ("+" button / drag & drop) with a progress dialog that names the destination folder.
+            Not wired to the UI yet: rename, move, delete, download (the database layer and
+            TelegramManager.downloadFile already support parts of it).
 
 RUN:  from the project root (the folder containing src/ and res/):   python src
       (the working directory must be the project root, see core/paths.py; needs Python 3.10+)

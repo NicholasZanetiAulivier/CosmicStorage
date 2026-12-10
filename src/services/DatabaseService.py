@@ -308,6 +308,12 @@ class DatabaseManager:
         p = PurePath(name)
         return f"{p.stem} ({n}){p.suffix}"
 
+    def nameExists(self, parentId: int, name: str) -> bool:
+        """True if a file or directory called `name` (case-insensitive) is already in that directory."""
+        return self.connection.execute(
+            "SELECT 1 FROM nodes WHERE parent_id = ? AND name = ?", [parentId, name]
+        ).fetchone() is not None
+
     def createDirectory(self, parentId: int, name: str) -> int:
         """Raises sqlite3.IntegrityError if the name is taken or invalid."""
         with self.transaction() as con:

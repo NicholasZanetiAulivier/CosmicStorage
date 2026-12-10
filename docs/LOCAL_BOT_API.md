@@ -83,7 +83,7 @@ These checks were run by the maintainer and pass. Repeat them after changing the
 
 ## Known limitations
 
-* Downloading, folder navigation, creating folders, rename and delete are not in the UI yet (see README).
+* Downloading, rename, move and delete are not in the UI yet (see README).
 * Cancelling an upload writes nothing to the database; parts already sent stay on Telegram as unreferenced
   messages.
 * `FilePart` sizes of old (cloud) uploads are unaffected; new local-mode uploads just use bigger parts.

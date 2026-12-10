@@ -3,7 +3,7 @@
 OVERVIEW
   ExplorerWidget  wraps the loaded QWidget (a plain Python object, not a QWidget subclass).
                   Child widgets are found by Designer objectName: upButton, refreshButton,
-                  plusButton, pathEdit, searchEdit, table.
+                  newFolderButton, plusButton, pathEdit, searchEdit, table.
   EventFilter     makes the page accept files dragged in from the OS file manager.
   UploadWorker    QRunnable that uploads files to Telegram on a pool thread.
   WorkerSignals   Qt signal holder so the worker can report progress to the GUI thread.
@@ -20,18 +20,28 @@ UPLOAD FLOW  ("+" button or drag & drop)
     when the worker ends it emits `finished` -> the dialog shows the summary -> loadFileList() refreshes the table;
     when the user closes the dialog, uploading is allowed again
 
+NAVIGATION
+  Rows show a folder or file icon (and "Folder" in the Type column). Double-click (or Enter on) a folder opens it;
+  the "up" button / Alt+Up goes to the parent and is disabled at the root. The path box above the table always shows
+  the folder being viewed ('/Photos/2024'). Opening a folder clears the search box.
+  Uploads (+ button, drag & drop) always go into the folder being viewed; the progress dialog names it.
+
+NEW FOLDER  (current folder): the toolbar button, Ctrl+Shift+N, or right-click in the table -> "New folder".
+  Names are checked (not empty, no / or \\, not '.'/'..', not already used in that folder, case-insensitive).
+
 STATE: self.currentParent is the id of the directory being shown (DatabaseManager.ROOT_ID = '/').
 The toolbar's "Start Up" button (backButton) sends Signals.GO_TO_START_UP; Application then shows the
 start-up screen again. It is disabled while an upload runs.
 
 On quit (Application.aboutToQuit) backupDatabase() uploads db.sqlite3 to the chat, if Telegram was connected.
 
-Folder navigation (the "up" button is a TODO) / creation / rename / download are not wired to the UI yet (the database
+Rename / delete / move / download are not wired to the UI yet (the database
 layer already supports them: createDirectory, getPath, getParts, ...).
 """
-from PySide6.QtWidgets import QWidget, QLineEdit, QPushButton, QLabel, QFileDialog, QTableWidgetItem, QTableWidget, QAbstractItemView
+from PySide6.QtWidgets import (QWidget, QLineEdit, QPushButton, QLabel, QFileDialog, QTableWidgetItem, QTableWidget, QAbstractItemView,
+                               QInputDialog, QMessageBox, QMenu, QStyle, QApplication)
 from PySide6.QtCore import Qt, Slot, QRunnable, QThreadPool, QObject, QEvent, Signal
-from PySide6.QtGui import QIcon, QDragEnterEvent, QDragMoveEvent, QDragLeaveEvent, QDropEvent
+from PySide6.QtGui import QIcon, QDragEnterEvent, QDragMoveEvent, QDragLeaveEvent, QDropEvent, QKeySequence, QShortcut
 from core.signals import Signals
 from core.logger import getLogger
 from core.config import localModeEnabled
@@ -306,11 +316,31 @@ class ExplorerWidget:
         self.plusButton.setIcon(QIcon(toResPath("icons/plus.png")))
         self.plusButton.pressed.connect(self.handlePlus)
 
+        #Standard Qt icons (follow the OS theme) mark folders and files in the table and on the new-folder button
+        style = QApplication.style()
+        self.folderIcon = style.standardIcon(QStyle.StandardPixmap.SP_DirIcon)
+        self.fileIcon = style.standardIcon(QStyle.StandardPixmap.SP_FileIcon)
+        self.newFolderButton: QPushButton = self.page.newFolderButton
+        self.newFolderButton.setIcon(style.standardIcon(QStyle.StandardPixmap.SP_FileDialogNewFolder))
+        self.newFolderButton.clicked.connect(self.handleNewFolder)
+
         self.pathEdit: QLineEdit = self.page.pathEdit
         self.searchEdit: QLineEdit = self.page.searchEdit
         self.threadPool = QThreadPool()     #runs UploadWorker instances
 
+        self.searchEdit.returnPressed.connect(self.handleRefresh)       #Enter in the search box runs the search
+
         self.table : QTableWidget = self.page.table
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)    #double-click opens, it must not edit
+        self.table.cellDoubleClicked.connect(self.handleOpenRow)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self.showContextMenu)
+        #Keyboard shortcuts (the QShortcut objects are children of the page, so they live as long as it does)
+        QShortcut(QKeySequence("Ctrl+Shift+N"), self.page, activated=self.handleNewFolder)
+        QShortcut(QKeySequence("Alt+Up"), self.page, activated=self.handleGoUp)
+        for key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            shortcut = QShortcut(QKeySequence(key), self.table, activated=self.handleOpenSelected)
+            shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
 
         self.currentParent = DatabaseManager.ROOT_ID    #directory currently shown
         self.connected = False                          #True once Telegram answered in show()
@@ -357,12 +387,14 @@ class ExplorerWidget:
         if self.uploading:
             log.warning("Ignored %d dropped/selected item(s): an upload is already in progress", len(fileNames))
             return
-        log.info("Queued %d item(s) for upload into %s", len(fileNames), ExplorerWidget.db.getPath(self.currentParent))
+        destination = ExplorerWidget.db.getPath(self.currentParent)
+        log.info("Queued %d item(s) for upload into %s", len(fileNames), destination)
         self.uploading = True
         self.plusButton.setEnabled(False)
         self.backButton.setEnabled(False)
+        self.newFolderButton.setEnabled(False)
         self.worker = UploadWorker(files=fileNames, parentId = self.currentParent)
-        self.uploadDialog.begin(self.worker, len(fileNames))     #connects to the worker's signals and opens the dialog
+        self.uploadDialog.begin(self.worker, len(fileNames), destination)     #connects to the worker's signals and opens the dialog
         self.threadPool.start(self.worker)
 
     def onUploadFinished(self, result: UploadResult):
@@ -374,13 +406,14 @@ class ExplorerWidget:
         self.uploading = False
         self.plusButton.setEnabled(True)
         self.backButton.setEnabled(True)
+        self.newFolderButton.setEnabled(True)
 
     @Slot()
-    def loadFileList(self):
+    def loadFileList(self, selectId: int | None = None):
         """(Re)fill the table: search results if the search box has text, else the current directory.
 
-        Each cell stores the node id in Qt.UserRole so later features (open, rename, download)
-        can find the database row from a table row.
+        Each cell stores the node id in Qt.UserRole so the database row can be found from a table row
+        (open a folder, ...). Folders get a folder icon, files a file icon. `selectId` selects that node's row afterwards.
         """
         search = self.searchEdit.text().strip()
         searching = len(search) > 0
@@ -392,6 +425,7 @@ class ExplorerWidget:
             log.debug("Listing directory id %d: %d entrie(s)", self.currentParent, len(rows))
 
         self.pathEdit.setText(ExplorerWidget.db.getPath(self.currentParent))
+        self.upButton.setEnabled(self.currentParent != DatabaseManager.ROOT_ID)     #nothing above the root
 
         headers = ["Name", "Size", "Type", "Date Added", "Location"]
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -421,7 +455,12 @@ class ExplorerWidget:
                 item = QTableWidgetItem(text)
                 item.setFlags(flag)
                 item.setData(Qt.ItemDataRole.UserRole, row["id"])   #node id, for rename/open later
+                if col == 0:
+                    item.setIcon(self.folderIcon if isDir else self.fileIcon)
                 self.table.setItem(i, col, item)
+            if selectId is not None and row["id"] == selectId:
+                self.table.selectRow(i)
+                self.table.scrollToItem(self.table.item(i, 0))
 
         self.table.resizeColumnsToContents()
         self.table.resizeRowsToContents()
@@ -466,9 +505,98 @@ class ExplorerWidget:
             return
         self.sendSignal(Signals.GO_TO_START_UP)
 
+    def navigateTo(self, directoryId: int, selectId: int | None = None):
+        """Show another directory (clears the search box, which would otherwise keep showing its results)."""
+        self.currentParent = directoryId
+        self.searchEdit.clear()
+        log.info("Now in %s", ExplorerWidget.db.getPath(directoryId))
+        self.loadFileList(selectId)
+
     @Slot()
     def handleGoUp(self):
-        pass    #TODO: navigate to the parent directory (DatabaseManager.getNode(currentParent)["parent_id"])
+        """Up button / Alt+Up: go to the parent directory. Does nothing in the root. The folder just left stays selected."""
+        if self.currentParent == DatabaseManager.ROOT_ID:
+            return
+        node = ExplorerWidget.db.getNode(self.currentParent)
+        parent = node["parent_id"] if node and node["parent_id"] is not None else DatabaseManager.ROOT_ID
+        self.navigateTo(parent, selectId=self.currentParent)
+
+    def _nodeIdAt(self, row: int) -> int | None:
+        item = self.table.item(row, 0)
+        return item.data(Qt.ItemDataRole.UserRole) if item else None
+
+    def openNode(self, nodeId: int | None):
+        """Open a directory; files do nothing yet (download is not wired to the UI)."""
+        if nodeId is None or self.uploading:
+            return
+        node = ExplorerWidget.db.getNode(nodeId)
+        if node and node["is_directory"]:
+            self.navigateTo(nodeId)
+
+    @Slot(int, int)
+    def handleOpenRow(self, row: int, _column: int):
+        """Double-click on a row."""
+        self.openNode(self._nodeIdAt(row))
+
+    @Slot()
+    def handleOpenSelected(self):
+        """Enter key on the table."""
+        row = self.table.currentRow()
+        if row >= 0:
+            self.openNode(self._nodeIdAt(row))
+
+    @Slot()
+    def handleNewFolder(self):
+        """Ask for a name and create a folder inside the directory being viewed (button, Ctrl+Shift+N, context menu)."""
+        if self.uploading:
+            return
+        here = ExplorerWidget.db.getPath(self.currentParent)
+        name, ok = QInputDialog.getText(self.page, "New folder", f"Create a folder in {here}:", text="New folder")
+        if not ok:
+            return
+        name = name.strip()
+        problem = None
+        if not name:
+            problem = "The name cannot be empty."
+        elif "/" in name or "\\" in name:
+            problem = "The name cannot contain / or \\."
+        elif name in (".", ".."):
+            problem = "That name is not allowed."
+        elif ExplorerWidget.db.nameExists(self.currentParent, name):
+            problem = f"A file or folder named '{name}' already exists here."
+        if problem is None:
+            try:
+                newId = ExplorerWidget.db.createDirectory(self.currentParent, name)
+            except Exception as e:
+                log.exception("Could not create folder '%s'", name)
+                problem = f"Could not create the folder ({type(e).__name__})."
+        if problem is not None:
+            log.warning("New folder rejected: %s", problem)
+            QMessageBox.warning(self.page, "New folder", problem)
+            return
+        self.searchEdit.clear()
+        self.loadFileList(selectId=newId)
+
+    @Slot(object)
+    def showContextMenu(self, pos):
+        """Right-click in the table: Open (on a folder), Up, New folder, Upload files."""
+        globalPos = self.table.mapToGlobal(pos)
+        item = self.table.itemAt(self.table.viewport().mapFromGlobal(globalPos))
+        menu = QMenu(self.table)
+        if item is not None:
+            nodeId = item.data(Qt.ItemDataRole.UserRole)
+            node = ExplorerWidget.db.getNode(nodeId)
+            if node and node["is_directory"]:
+                menu.addAction("Open", lambda: self.openNode(nodeId))
+                menu.addSeparator()
+        up = menu.addAction("Up one folder", self.handleGoUp)
+        up.setEnabled(self.currentParent != DatabaseManager.ROOT_ID)
+        newFolder = menu.addAction("New folder", self.handleNewFolder)
+        newFolder.setShortcut(QKeySequence("Ctrl+Shift+N"))
+        upload = menu.addAction("Upload files...", self.handlePlus)
+        newFolder.setEnabled(not self.uploading)
+        upload.setEnabled(not self.uploading)
+        menu.exec(globalPos)
 
     @Slot()
     def handleRefresh(self):

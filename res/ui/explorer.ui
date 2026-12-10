@@ -40,6 +40,9 @@
      </item>
      <item>
       <widget class="QPushButton" name="upButton">
+       <property name="toolTip">
+        <string>Up one folder (Alt+Up)</string>
+       </property>
        <property name="text">
         <string/>
        </property>
@@ -110,7 +113,23 @@
       </widget>
      </item>
      <item>
+      <widget class="QPushButton" name="newFolderButton">
+       <property name="toolTip">
+        <string>New folder in the current folder (Ctrl+Shift+N)</string>
+       </property>
+       <property name="text">
+        <string/>
+       </property>
+       <property name="flat">
+        <bool>true</bool>
+       </property>
+      </widget>
+     </item>
+     <item>
       <widget class="QPushButton" name="plusButton">
+       <property name="toolTip">
+        <string>Upload files into the current folder</string>
+       </property>
        <property name="text">
         <string/>
        </property>

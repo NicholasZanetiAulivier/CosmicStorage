@@ -10,7 +10,7 @@ OVERVIEW
                         (they ask for a cancel instead).
 
 FLOW
-  begin(worker, total)  -> resets the widgets, connects the worker's signals, opens the dialog
+  begin(worker, total, destination) -> resets the widgets, connects the worker's signals, opens the dialog
                            (modal: the explorer behind it cannot be used).
   worker signals        -> fileStarted / fileProgress / fileWaiting / fileDone / committing / finished update the widgets.
 
@@ -80,6 +80,7 @@ class UploadProgressDialog(QObject):
         self.cancelButton: QPushButton = d.cancelButton
 
         self.worker = None
+        self.destination = "/"
         self.running = False
         self.total = 0          #files in this batch
         self.processed = 0      #files finished, successfully or not
@@ -99,15 +100,18 @@ class UploadProgressDialog(QObject):
 
     # ------------------------------------------------------------------ control
 
-    def begin(self, worker, total: int):
-        """Reset the dialog for a new batch, hook it to `worker` and open it (non-blocking, modal)."""
+    def begin(self, worker, total: int, destination: str = "/"):
+        """Reset the dialog for a new batch, hook it to `worker` and open it (non-blocking, modal).
+
+        `destination` is the explorer path the files are being saved into, shown while uploading and in the summary."""
         self.worker = worker
+        self.destination = destination
         self.running = True
         self.total = max(total, 0)
         self.processed = self.uploaded = self.failed = 0
 
         self.statusLabel.setText("Uploading files...")
-        self.noteLabel.setText("")
+        self.noteLabel.setText(f"Saving into: {self.destination}")
         self.overallBar.setRange(0, max(self.total, 1))
         self.overallBar.setValue(0)
         self._stopWaiting()
@@ -244,10 +248,11 @@ class UploadProgressDialog(QObject):
             self.noteLabel.setText(f"Nothing was added to the database: {result.error}")
         elif result.failed:
             self.statusLabel.setText("Upload finished with errors")
-            self.noteLabel.setText("Some files could not be uploaded (folders are not supported yet). See the log for details.")
+            self.noteLabel.setText(f"{result.stored} file(s) saved into {self.destination}. Some files could not be uploaded "
+                                   "(folders are not supported yet). See the log for details.")
         else:
             self.statusLabel.setText("Upload complete")
-            self.noteLabel.setText("")
+            self.noteLabel.setText(f"{result.stored} file(s) uploaded and saved into {self.destination}")
             self.fileBar.setValue(FILE_BAR_STEPS)
             self.overallBar.setValue(self.overallBar.maximum())
 

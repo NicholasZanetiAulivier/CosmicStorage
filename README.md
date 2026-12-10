@@ -9,11 +9,13 @@ forms a folder tree like Windows Explorer.
 | Feature | State |
 |---|---|
 | Start-up screen (bot token, chat id, optional API ID/Hash) | done |
-| File list, regex search over names | done |
-| Upload via **+** button or drag & drop, with progress dialog and Cancel | done |
+| File list with folder / file icons, regex search over names (type in the search box, press Enter) | done |
+| Open a folder (double-click or Enter), go up (up button or Alt+Up, disabled in the root); the path box shows where you are | done |
+| New folder in the current folder: toolbar button, **Ctrl+Shift+N** or right-click in the table | done |
+| Upload via **+** button or drag & drop into the folder you are viewing, with progress dialog (names the destination folder) and Cancel | done |
 | Large files: up to ~2 GB per part with the local Bot API server, 20 MB parts with the hosted API | done |
 | Database backup uploaded to the chat on quit | done |
-| Folder navigation ("up" button), create folder, rename, delete, **download** | not in the UI yet (database layer and `TelegramManager.downloadFile` exist) |
+| Rename, move, delete, **download** | not in the UI yet (database layer and `TelegramManager.downloadFile` exist) |
 | Uploading folders | not supported (skipped and counted as failed) |
 
 ## Requirements
