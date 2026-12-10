@@ -57,7 +57,7 @@ def validateApiCredentials(apiId: str, apiHash: str):
         return "error", f"The API Hash is 32 characters long; you entered {len(apiHash)}."
     if not re.fullmatch(r"[0-9a-f]{32}", apiHash):
         return "error", "The API Hash only contains the characters 0-9 and a-f."
-    return "ok", "Local mode: files up to 2 GB. Your bot must be logged out of the cloud API once (see the guide)."
+    return "ok", "Local mode: files are stored in 200 MB parts. Your bot must be logged out of the cloud API once (see the guide)."
 
 
 class StartUpWidget:
@@ -66,7 +66,7 @@ class StartUpWidget:
     This is a plain Python object that wraps the QWidget loaded from the .ui file (`loginPage`);
     child widgets are looked up by their Designer objectName:
         botToken, chatId, startButton, title                      (required)
-        apiGroup (checkable QGroupBox), apiId, apiHash            (optional 2 GB mode)
+        apiGroup (checkable QGroupBox), apiId, apiHash            (optional 200 MB parts mode)
         showHashButton, getApiButton, howToButton, apiStatus      (API helpers)
         importButton                                              (restore an exported backup, e.g. on a new PC)
     If both bot values are already saved in config.ini, show() skips straight to the explorer
@@ -98,7 +98,7 @@ class StartUpWidget:
         botToken = optionalReadConfig("TELEGRAM", "BOT_TOKEN")
         self.botToken.setText( botToken if botToken != None else "")
 
-        #Optional: api_id / api_hash from https://my.telegram.org enable the local Bot API server (2 GB files)
+        #Optional: api_id / api_hash from https://my.telegram.org enable the local Bot API server (200 MB parts)
         self.apiGroup : QGroupBox = self.page.apiGroup
         self.apiId : QLineEdit = self.page.apiId
         self.apiHash : QLineEdit = self.page.apiHash
@@ -107,7 +107,7 @@ class StartUpWidget:
         savedApiHash = (optionalReadConfig("TELEGRAM", "API_HASH") or "").strip()
         self.apiId.setText(savedApiId)
         self.apiHash.setText(savedApiHash)
-        self.apiGroup.setTitle("Local Bot API server: files up to 2 GB")
+        self.apiGroup.setTitle("Local Bot API server: 200 MB parts")
         self.apiGroup.setChecked(localModeEnabled())     #the box IS the LOCAL_MODE switch (config.ini)
 
         self.showHashButton : QToolButton = self.page.showHashButton
@@ -205,7 +205,7 @@ class StartUpWidget:
     @Slot()
     def updateApiStatus(self, *_):
         if not self.apiGroup.isChecked():
-            self.setStatus("neutral", "Cloud mode: files are stored in 20 MB parts. Tick the box to use the local server for files up to 2 GB.")
+            self.setStatus("neutral", "Cloud mode: files are stored in 20 MB parts. Tick the box to use the local server (200 MB parts).")
             return
         apiId, apiHash = self.currentApiValues()
         self.setStatus(*validateApiCredentials(apiId, apiHash))

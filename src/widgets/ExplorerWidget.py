@@ -15,7 +15,7 @@ OVERVIEW
 UPLOAD FLOW  ("+" button or drag & drop)
   onFilesUpload(paths) -> ignored while an upload is running (self.busy); otherwise the progress
     dialog opens (modal) and UploadWorker(paths, currentParent) starts on self.threadPool
-    folders are opened up first (UploadWorker._scan), then for each file: stream one part (<= ~2 GB local, 20 MB cloud) -> TelegramManager.sendDocumentPart -> collect FilePart
+    folders are opened up first (UploadWorker._scan), then for each file: stream one part (<= ~200 MB local, 20 MB cloud) -> TelegramManager.sendDocumentPart -> collect FilePart
                    (progress signals feed the dialog's two bars; Cancel aborts the stream)
                    every part is encrypted while it is read (services/CryptoService.py)
                    the file's SHA-256 is computed from the very bytes being sent (no second read)
@@ -261,7 +261,7 @@ class WorkerSignals(QObject):
 class UploadWorker(QRunnable):
     """Uploads files to Telegram and registers them in the database. Runs on a QThreadPool thread.
 
-    Parts are <= TelegramManager.maxPartSize bytes: ~2 GB with the local Bot API server, 20 MB in cloud mode.
+    Parts are <= TelegramManager.maxPartSize bytes: ~200 MB with the local Bot API server, 20 MB in cloud mode.
     A folder is uploaded with everything in it (see _scan); the same folder tree is created in the database,
     merging with folders that already exist.
     Links to folders inside it are not followed. If one file fails the error is
@@ -811,7 +811,7 @@ class ExplorerWidget:
         """Called by Application after the start-up screen. Blocks (up to ~10 s) until Telegram answers."""
         ExplorerWidget.tg.refreshIdentity()     #pick up credentials just entered on the start-up screen
         if BotApiServer.isConfigured():
-            log.info("Starting the local Bot API server (2 GB mode)...")
+            log.info("Starting the local Bot API server (200 MB parts mode)...")
             try:
                 BotApiServer.start()
             except BotApiError as e:
@@ -821,7 +821,7 @@ class ExplorerWidget:
             log.info("Cloud mode (local mode unticked on the start-up screen): using the hosted Bot API, 20 MB parts")
         else:
             log.warning("Local mode is on but no API ID/Hash is saved: using the hosted Bot API, 20 MB parts")
-        mode = "Local mode: parts up to 2 GB" if BotApiServer.isConfigured() else "Cloud mode: 20 MB parts"
+        mode = "Local mode: parts up to 200 MB" if BotApiServer.isConfigured() else "Cloud mode: 20 MB parts"
         self.page.setWindowTitle(f"CosmicStorage - Files Explorer - {mode}")
         log.info("Connecting to Telegram...")
         attempts = 100

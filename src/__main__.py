@@ -1,7 +1,7 @@
 """CosmicStorage: stores files on Telegram (via the Bot API) with a local SQLite index.
 
 HOW IT WORKS
-  Upload:   a file is read in parts (up to ~2 GB with the local Bot API server, 20 MB with the hosted API); each part is sent to a Telegram
+  Upload:   a file is read in parts (up to ~200 MB with the local Bot API server, 20 MB with the hosted API); each part is sent to a Telegram
             chat with sendDocument, encrypted on this computer first. Telegram returns file ids, which are saved in the local database.
             Nothing but those ids/metadata is kept locally, so db.sqlite3 IS the index of all files.
             On quit, an encrypted copy of db.sqlite3 is also uploaded to the chat (ExplorerWidget.backupDatabase).

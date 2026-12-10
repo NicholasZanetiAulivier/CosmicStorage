@@ -1,4 +1,4 @@
-"""Runs a local `telegram-bot-api` server as a child process (local mode: 2 GB uploads, no download limit).
+"""Runs a local `telegram-bot-api` server as a child process (local mode: 200 MB parts, no download limit).
 
 WHY: the hosted endpoint https://api.telegram.org limits bots to 50 MB uploads / 20 MB downloads.
 The official server (https://github.com/tdlib/telegram-bot-api) started with --local lifts that to

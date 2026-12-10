@@ -6,7 +6,7 @@ returned `file_id` is what the database keeps for later download.
 
 TWO MODES (chosen automatically, see services/BotApiServer.py)
   * LOCAL: API_ID/API_HASH are saved -> talks to the bundled `telegram-bot-api --local` server on
-           127.0.0.1. Parts may be ~2 GB, downloads are unlimited and getFile returns a path on disk.
+           127.0.0.1. Parts are 200 MB (LOCAL_PART_SIZE), downloads are unlimited and getFile returns a path on disk.
   * CLOUD: no API_ID/API_HASH, or [TELEGRAM] LOCAL_MODE = false -> https://api.telegram.org. Telegram allows uploads <= 50 MB
            but downloads only <= 20 MB, so parts are 20 MB (CLOUD_PART_SIZE) to stay downloadable.
 
@@ -33,7 +33,7 @@ from services.BotApiServer import BotApiServer
 log = getLogger("telegram")
 
 CLOUD_PART_SIZE = 20_000_000        #hosted Bot API: uploads could be 50 MB, but downloads are limited to 20 MB, so parts are 20 MB
-LOCAL_PART_SIZE = 2_000_000_000     #local Bot API server: 2000 MB upload limit (kept below 2000 MiB)
+LOCAL_PART_SIZE = 200_000_000       #local Bot API server: parts are 200 MB (the server itself would accept up to 2000 MB)
 CLOUD_HOST = "https://api.telegram.org"
 
 
@@ -197,7 +197,7 @@ class TelegramManager:
         """Start a GET and return (connection, response). abort() breaks it while it waits or reads.
 
         No timeout in local mode: getFile only answers once the local server has fetched the whole part (up to
-        2 GB) from Telegram. Errors from http.client do not contain the URL, so they are safe to log.
+        200 MB) from Telegram. Errors from http.client do not contain the URL, so they are safe to log.
         """
         u = urlsplit(url)
         connect = HTTPSConnection if u.scheme == "https" else HTTPConnection

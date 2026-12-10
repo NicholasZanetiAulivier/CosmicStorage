@@ -9,8 +9,8 @@
 | | Local mode | Cloud mode |
 |---|---|---|
 | Endpoint | `http://127.0.0.1:<port>` (child process) | `https://api.telegram.org` |
-| Part size (`TelegramManager.maxPartSize`) | `LOCAL_PART_SIZE` = 2,000,000,000 bytes | `CLOUD_PART_SIZE` = 20,000,000 bytes |
-| Why that size | Server upload limit is 2000 MB | Hosted API accepts 50 MB uploads but only **20 MB downloads**, so bigger parts could not be fetched back |
+| Part size (`TelegramManager.maxPartSize`) | `LOCAL_PART_SIZE` = 200,000,000 bytes | `CLOUD_PART_SIZE` = 20,000,000 bytes |
+| Why that size | Chosen part size; the server upload limit is 2000 MB, so there is plenty of headroom | Hosted API accepts 50 MB uploads but only **20 MB downloads**, so bigger parts could not be fetched back |
 | `getFile` returns | An **absolute path on this computer** (the server's cache) | A relative path, bytes served from `/file/bot<token>/<path>` |
 | Download of a part | Moved (or copied) out of the server's cache | Streamed over HTTPS |
 | Needs | API ID/Hash, server binary, bot logged out of the hosted API | Bot token only |
@@ -143,7 +143,7 @@ Details that are easy to trip over:
 
 * `requests` cannot report how much of a body was sent, hence the manual `http.client` write loop. There is **no
   timeout** on the upload connection and none for local-mode GETs, because `getFile` only answers once the server has
-  fetched the whole part (up to 2 GB).
+  fetched the whole part (up to 200 MB).
 * `onProgress` may raise (that is how cancel stops an upload mid-stream); the exception propagates. `UploadCancelled`
   deliberately does not subclass `OSError` so lower layers do not wrap it.
 * `_Slice` exposes `read`, `__len__` and a `tell()` that returns 0 because the multipart encoder computes the length as

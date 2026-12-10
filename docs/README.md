@@ -19,7 +19,7 @@ messages make up which file, arranged as a folder tree like Windows Explorer.
 | Understand uploads, downloads, part sizes, local vs cloud mode, the Telegram client | [TRANSFERS_AND_TELEGRAM.md](TRANSFERS_AND_TELEGRAM.md) |
 | Change the screens, shortcuts, drag & drop, progress dialogs, `.ui` files | [UI_GUIDE.md](UI_GUIDE.md) |
 | Set up a dev environment, follow conventions, add features, avoid known traps | [DEVELOPMENT.md](DEVELOPMENT.md) |
-| Set up or debug the local `telegram-bot-api` server (2 GB parts) | [LOCAL_BOT_API.md](LOCAL_BOT_API.md) *(pre-existing, written by the maintainer, not AI-generated)* |
+| Set up or debug the local `telegram-bot-api` server (200 MB parts) | [LOCAL_BOT_API.md](LOCAL_BOT_API.md) *(pre-existing, written by the maintainer, not AI-generated)* |
 
 The project [README](../README.md) has the user-facing feature list, roadmap and build command. Every source file
 also starts with a long docstring; those are accurate and worth reading next to these documents.
@@ -34,7 +34,7 @@ also starts with a long docstring; those are accurate and worth reading next to 
    file list (the data stays in the chat but nothing says which parts belong together). The app uploads a copy of
    the database to the chat when it is closed normally.
 4. **Two modes.** *Local mode* runs the official `telegram-bot-api` server as a hidden child process and allows
-   parts of ~2 GB. *Cloud mode* talks to `api.telegram.org` and must use 20 MB parts.
+   parts of ~200 MB. *Cloud mode* talks to `api.telegram.org` and must use 20 MB parts.
 5. **Uploads are all-or-nothing for the index.** Parts are uploaded first; the database is written only after
    every file of the batch is on Telegram, in one transaction. Cancel leaves the database untouched.
 6. **Deleting only deletes the index entry.** The messages stay in the Telegram chat.
@@ -47,7 +47,7 @@ also starts with a long docstring; those are accurate and worth reading next to 
 | **node** | A row of `nodes`: a file or a folder. |
 | **part** | One chunk of a file stored as one Telegram document (message). `FilePart` in code. |
 | **index** | The SQLite database. |
-| **local mode** | `telegram-bot-api --local` child process on `127.0.0.1`; ~2 GB parts, unlimited download. |
+| **local mode** | `telegram-bot-api --local` child process on `127.0.0.1`; ~200 MB parts, unlimited download. |
 | **cloud mode** | Hosted `https://api.telegram.org`; 20 MB parts. |
 | **busy** | Explorer state from the moment an upload/download starts until its dialog is closed. |
 | **dataDir / bundleDir** | Where runtime files are written / where read-only `res/` lives (differs in PyInstaller builds). |

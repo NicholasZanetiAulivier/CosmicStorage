@@ -1,8 +1,8 @@
-# Local Telegram Bot API (2 GB files)
+# Local Telegram Bot API (200 MB parts)
 
 CosmicStorage can run the official [`telegram-bot-api`](https://github.com/tdlib/telegram-bot-api) server
 as a hidden child process (`--local` mode). Limits go from 50 MB upload / 20 MB download to
-**2000 MB upload / unlimited download**. Parts are streamed from disk (no RAM use) and downloads
+**2000 MB upload / unlimited download**. CosmicStorage splits files into **200 MB parts** in this mode. Parts are streamed from disk (no RAM use) and downloads
 are moved from the server's folder instead of being sent over HTTP.
 
 If no API ID/Hash is saved, CosmicStorage uses the hosted API instead. Uploads are then split into **20 MB
@@ -75,12 +75,12 @@ These checks were run by the maintainer and pass. Repeat them after changing the
 1. Enter token, chat id, API ID/Hash, press Start. Log shows "Local Bot API server is ready"
    then "Telegram bot connected". If `getMe` fails with 401/404, the `/logOut` step is missing or the
    10 minutes have not passed.
-2. Upload a 300 MB file: log says "1 part(s)". A 3 GB file is 2 parts. While a part is in flight the progress
+2. Upload a 150 MB file: log says "1 part(s)". A 500 MB file is 3 parts. While a part is in flight the progress
    bar is a busy indicator with an elapsed timer; it only advances when Telegram confirms a part.
 3. Closing the app also closes `telegram-bot-api.exe` (check Task Manager). On quit a copy of `db.sqlite3` is
    uploaded to the chat as a backup.
 4. (Not yet verified) Double-click an uploaded file, pick a folder and compare the result with the original. Repeat
-   with a file over 2 GB, and download the same file twice (the first download takes it out of the server's cache).
+   with a file over 200 MB (so it is split into several parts), and download the same file twice (the first download takes it out of the server's cache).
 
 ## Cleaning temporary files
 

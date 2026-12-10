@@ -8,7 +8,7 @@ name: Build Windows release
 # Runs on: tags like v1.2.3 (also publishes a GitHub Release), manual runs, and pull requests touching the build.
 #
 # The local Bot API server is taken from the repository: bin/telegram-bot-api.exe (plus any DLLs next to it) is bundled
-# into the app, so local mode (2 GB parts) works out of the box. The build fails if it is missing.
+# into the app, so local mode (200 MB parts) works out of the box. The build fails if it is missing.
 
 on:
   push:

@@ -34,7 +34,7 @@ log = getLogger("db")
 
 @dataclass(frozen=True)
 class FilePart:
-    """One chunk of a file as stored on Telegram (up to ~2 GB in local mode, 20 MB in cloud mode)."""
+    """One chunk of a file as stored on Telegram (up to ~200 MB in local mode, 20 MB in cloud mode)."""
     order: int              # 1-based position inside the file
     tgFileId: str
     tgUniqueId: str

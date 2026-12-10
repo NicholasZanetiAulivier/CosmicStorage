@@ -15,7 +15,7 @@ forms a folder tree like Windows Explorer.
 | Rename a file or folder: select it, press **F2** or right-click -> Rename; edited in place (Enter saves, Esc cancels) | done |
 | Move files and folders by dragging selected rows (Ctrl/Shift-click for several) onto a folder row. Files whose name clashes get ` (2)`, ` (3)`...; folders with the same name merge; a folder moved into itself or its own subfolders is skipped while the other items still move (a message lists what was not moved) | done |
 | Upload via **+** button or drag & drop into the folder you are viewing, with progress dialog (names the destination folder) and Cancel | done |
-| Large files: up to ~2 GB per part with the local Bot API server, 20 MB parts with the hosted API | done |
+| Large files: up to ~200 MB per part with the local Bot API server, 20 MB parts with the hosted API | done |
 | Client-side encryption: every file part is encrypted (AES-256-GCM) before it leaves the computer | done |
 | Encrypted database backup uploaded to the chat on quit | done |
 | Export / Import of the database, `config.ini` and the encryption key | done |
@@ -107,7 +107,7 @@ account. Anything uploaded by earlier versions is still unencrypted in the chat;
 | | Local mode | Cloud mode |
 |---|---|---|
 | Needs | API ID/Hash, `telegram-bot-api` binary, bot logged out of the hosted API | bot token only |
-| Part size | up to ~2 GB | 20 MB |
+| Part size | up to ~200 MB | 20 MB |
 | Switch | **Local Bot API server** checkbox on the start-up screen (`[TELEGRAM] local_mode = true`) plus credentials | untick the checkbox (`local_mode = false`) |
 
 `local_mode` defaults to `true`, so the start-up checkbox is ticked on a fresh install and asks for the API ID/Hash
