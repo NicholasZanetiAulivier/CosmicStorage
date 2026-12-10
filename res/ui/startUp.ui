@@ -340,6 +340,19 @@ QPushButton#startButton:pressed { background: #188ac4; }</string>
      </property>
     </widget>
    </item>
+   <item>
+    <widget class="QPushButton" name="importButton">
+     <property name="toolTip">
+      <string>Restore the file list, settings and encryption key from an exported backup</string>
+     </property>
+     <property name="text">
+      <string>Import backup...</string>
+     </property>
+     <property name="flat">
+      <bool>true</bool>
+     </property>
+    </widget>
+   </item>
   </layout>
  </widget>
  <tabstops>

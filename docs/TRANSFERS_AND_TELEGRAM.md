@@ -19,6 +19,16 @@ The mode is decided by `BotApiServer.isConfigured()` (see [ARCHITECTURE.md](ARCH
 it is asked, so `TelegramManager.isLocal` is not cached. Server setup, building and the manual test checklist are in
 [LOCAL_BOT_API.md](LOCAL_BOT_API.md).
 
+## Encryption
+
+`services/CryptoService.py` (its docstring describes the byte format). Each part is a separate container: a header
+with the key id and a random salt, then 1 MiB AES-256-GCM chunks under a key derived from the master key and the salt.
+A part therefore takes `encryptedSize(n)` bytes on Telegram, and holds at most `plainCapacity(maxPartSize)` bytes of the
+file. `file_parts.size_bytes` and the SHA-256 refer to the unencrypted content.
+
+On download each part goes to `<random>.enc` in the target folder, is decrypted onto `<random>.part`, and removed. A
+download therefore briefly needs disk space for one extra part. A wrong key and altered data are reported separately.
+
 ## Upload flow
 
 Triggered by the `+` button (file dialog, files only), drag & drop of files **or folders** from the OS, or the
@@ -145,10 +155,9 @@ Details that are easy to trip over:
 
 ### Database backup
 
-`ExplorerWidget.backupDatabase()` sends `db.sqlite3` as a document named `db.sqlite3` on normal quit (see shutdown order in
-[ARCHITECTURE.md](ARCHITECTURE.md#shutdown-sequence)). It reads the live file with a plain `open()`. There is no
-restore feature and no versioning: the chat just accumulates backups. To restore manually, download the latest
-`db.sqlite3` from the chat and put it in the data folder (keep the current one aside first).
+`ExplorerWidget.backupDatabase()` takes a snapshot with SQLite's backup API, encrypts it and sends it as
+`cosmicstorage-database.csdb` on normal quit. The chat accumulates these. The Import button reads them (database only,
+same key needed). `services/BackupService.py` also does Export / Import of database, `config.ini` and key.
 
 ## Security notes
 
@@ -156,7 +165,7 @@ restore feature and no versioning: the chat just accumulates backups. To restore
   `logger.py` masks token-looking strings and `describeError()` masks the configured token, but do not rely on that.
   Log exception **types**, as the existing code does.
 * `config.ini` stores token, chat id and API hash **in plain text**.
-* Parts are stored in the chat **unencrypted** (client-side encryption is roadmap item 1).
+* Parts and database backups are encrypted. The key file and exported backups are plain: protect them.
 * The local server binds `127.0.0.1` only; `api_hash` is passed through environment variables, not the command line.
 * Telegram requires a bot to be logged out of the hosted API (`/logOut`, then ~10 minutes) before it can use a local server;
   see [LOCAL_BOT_API.md](LOCAL_BOT_API.md).
@@ -166,4 +175,4 @@ restore feature and no versioning: the chat just accumulates backups. To restore
 * Cancelled/failed uploads and deletes leave orphaned messages in the chat; no cleanup exists.
 * No resume: an interrupted multi-GB upload restarts from zero.
 * One transfer at a time, in a modal dialog.
-* No duplicate detection, no encryption.
+* No duplicate detection.

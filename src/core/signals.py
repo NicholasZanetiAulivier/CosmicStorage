@@ -8,4 +8,5 @@ class Signals(Enum):
     Add a new member here, then handle it in the `match` statement in Application.signal().
     """
     GO_TO_START_UP = 2      # ExplorerWidget "Start Up" button -> back to the start-up screen (settings), not auto-skipped
+    BACKUP_IMPORTED = 3     # database (and maybe settings, key) replaced -> reload and show the start-up screen
     START_UP_SUCCESS = 1    # StartUpWidget has (or just got) a bot token + chat id -> open the explorer

@@ -103,7 +103,7 @@ Model it on `DownloadWorker`: a `QRunnable` with its own `DatabaseManager`/`Tele
 `file_parts` row stores its size. Do not raise `CLOUD_PART_SIZE` above 20 MB: the hosted API refuses to download bigger
 parts, which would make new uploads impossible to fetch back. The download worker already refuses over-20 MB parts in cloud mode.
 
-### Implement "delete from Telegram too" (roadmap item 2)
+### Implement "delete from Telegram too" (roadmap item 1)
 `tg_message_id` is already stored, so the Bot API `deleteMessage` can be used. Beware: copies share messages (see
 [DATABASE.md](DATABASE.md#move-and-copy-_transfer)), so only delete a message when no other `file_parts` row references it. The Bot API also limits deleting old messages
 (check the current Telegram documentation).
@@ -118,7 +118,8 @@ These were noticed while reading the code; none have been confirmed by running t
 | `ExplorerWidget.show()` | Polls `getMe` up to 100 times on the **GUI thread** (the window freezes). It re-raises `BotApiError`; neither `show()` nor `Application.signal()` catches it, so a missing server binary surfaces as an uncaught exception in a Qt slot. |
 | Start-up screen | Does not check the token or chat id; a wrong value shows up as the explorer failing to connect, or as failing uploads (`sendDocument` returns `None`, logged as "Telegram sendDocument failed"). |
 | Cancelled / failed uploads | Their already-sent parts stay in the chat unreferenced. Deleting also leaves messages. No cleanup tool yet. |
-| `backupDatabase()` | Copies the live database file by reading it directly; backups accumulate in the chat and there is no restore UI. It runs only if the explorer was connected when the app quit. |
+| `backupDatabase()` | Runs only if the explorer was connected when the app quit; backups accumulate in the chat. |
+| `CryptoService` format | Changing it makes already uploaded files unreadable: add a new magic/version and keep decrypting the old one. |
 | Cloud downloads | A file with any part over 20 MB (uploaded in local mode) cannot be downloaded in cloud mode. |
 | Local downloads | `getFile` blocks until the server has fetched the whole part; there are no timeouts, and progress is shown as "waiting". The first download moves the part out of the server's cache. |
 | SQLite `NOCASE` | Folds only ASCII case, so `é`/`É` are different names. |
@@ -151,6 +152,6 @@ Found by searching the sources for call sites; double-check before removing:
 
 ## Roadmap
 
-The ideas (encryption, checksums, real deletion, restore, resume, queue, preview, trash, export...) are listed with rationale in the
-project [README](../README.md#roadmap--feature-ideas). The README suggests starting with encryption design and real
-deletion/orphan cleanup, because encryption in particular affects how data is stored from the beginning.
+The ideas (real deletion, automatic backups, resume, queue, preview, trash, export...) are listed with rationale in the
+project [README](../README.md#roadmap--feature-ideas). The README suggests starting with real
+deletion/orphan cleanup.

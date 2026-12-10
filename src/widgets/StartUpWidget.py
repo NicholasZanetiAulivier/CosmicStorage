@@ -5,6 +5,7 @@ from PySide6.QtGui import QDesktopServices
 from core.signals import Signals
 from core.config import optionalReadConfig, writeConfig, readOrCreateConfigFile, localModeEnabled
 from core.logger import getLogger
+from widgets.BackupDialogs import importDialog
 
 log = getLogger("ui")
 
@@ -67,6 +68,7 @@ class StartUpWidget:
         botToken, chatId, startButton, title                      (required)
         apiGroup (checkable QGroupBox), apiId, apiHash            (optional 2 GB mode)
         showHashButton, getApiButton, howToButton, apiStatus      (API helpers)
+        importButton                                              (restore an exported backup, e.g. on a new PC)
     If both bot values are already saved in config.ini, show() skips straight to the explorer
     (unless the user came back from the explorer: show(skipIfSaved=False)).
     The "Local Bot API server" checkbox (apiGroup) mirrors config.ini [TELEGRAM] LOCAL_MODE: ticked = local mode
@@ -122,6 +124,7 @@ class StartUpWidget:
 
         self.startButton : QPushButton = self.page.startButton
         self.startButton.clicked.connect(self.handleStart)
+        self.page.importButton.clicked.connect(self.handleImport)
         for field in (self.botToken, self.chatId, self.apiId, self.apiHash):
             field.returnPressed.connect(self.handleStart)       #Enter in any field = Start
 
@@ -166,6 +169,16 @@ class StartUpWidget:
 
     def close(self):
         self.page.setVisible(False)
+
+    def loadSettings(self):
+        """Refill the fields from config.ini (after an import replaced it)."""
+        for field, key in ((self.botToken, "BOT_TOKEN"), (self.chatId, "CHAT_ID"), (self.apiId, "API_ID"), (self.apiHash, "API_HASH")):
+            field.setText((optionalReadConfig("TELEGRAM", key) or "").strip())
+
+    @Slot()
+    def handleImport(self):
+        if importDialog(self.page):
+            self.sendSignal(Signals.BACKUP_IMPORTED)
 
     # ---- API ID / API Hash helpers -------------------------------------------------------------
 

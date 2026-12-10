@@ -55,7 +55,7 @@ Rules the code follows (stated in `__main__.py`'s docstring):
 | `src/widgets/DownloadProgressDialog.py` | Subclass adding the "Clean temp files" button. |
 | `src/widgets/utils.py` | `loadUiFile`, `toResPath`, `formatSize`, `formatTimestamp`, `describeError`. |
 | `res/ui/*.ui` | Qt Designer forms. |
-| `res/sql/schema.sql` | Schema (version 3). A database that differs from it is erased. |
+| `res/sql/schema.sql` | Schema (version 4). A database that differs from it is erased. |
 
 ## Startup sequence
 

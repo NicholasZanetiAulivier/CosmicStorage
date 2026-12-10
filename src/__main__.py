@@ -2,9 +2,10 @@
 
 HOW IT WORKS
   Upload:   a file is read in parts (up to ~2 GB with the local Bot API server, 20 MB with the hosted API); each part is sent to a Telegram
-            chat with sendDocument. Telegram returns file ids, which are saved in the local database.
+            chat with sendDocument, encrypted on this computer first. Telegram returns file ids, which are saved in the local database.
             Nothing but those ids/metadata is kept locally, so db.sqlite3 IS the index of all files.
-            On quit, a copy of db.sqlite3 is also uploaded to the chat as a backup (ExplorerWidget.backupDatabase).
+            On quit, an encrypted copy of db.sqlite3 is also uploaded to the chat (ExplorerWidget.backupDatabase).
+            Export / Import saves and restores the database, config.ini and the encryption key.
   Explorer: files and folders form a tree (like Windows Explorer) stored in SQLite.
             Implemented: folder/file icons, opening folders (double-click / Enter), up button (blocked at the root),
             path box (editable), new folder (button, Ctrl+Shift+N, right-click), rename (F2 / right-click), move by drag & drop onto a folder row, cut/copy/paste, delete with confirmation (Del / right-click),
@@ -22,6 +23,8 @@ PROJECT MAP  (src/ is the import root, so modules import as `core.x`, `widgets.x
   core/paths.py                dev vs PyInstaller locations: resPath() for res/, dataDir() for the DB
   core/signals.py              Signals enum: events widgets send to the Application
   services/DatabaseService.py  ALL SQL: DatabaseManager (schema, migration, tree queries, addFile/addFiles)
+  services/CryptoService.py    the encryption key and the encrypted format
+  services/BackupService.py    export / import, the encrypted database backup
   services/BotApiServer.py     starts and stops the local telegram-bot-api server (docs/LOCAL_BOT_API.md)
   services/TelegramManager.py  thin Telegram Bot API client (sendDocument, getFile, ...)
   widgets/GuiApplication.py    Application(QApplication): loads the two screens and switches between them
@@ -59,8 +62,16 @@ def main():
     #class-level DatabaseManager()/TelegramManager() objects), and the "starting" line above should be
     #printed before that.
     from widgets.GuiApplication import Application
+    from services.CryptoService import loadOrCreateKey, CryptoError
     #Start App
     app = Application()
+    try:
+        loadOrCreateKey()           #generates the key on the very first start
+    except (CryptoError, OSError) as e:
+        from PySide6.QtWidgets import QMessageBox
+        log.error("Encryption key unavailable: %s", e)
+        QMessageBox.critical(None, "CosmicStorage", f"The encryption key could not be loaded.\n\n{e}")
+        sys.exit(1)
     returnCode = app.runApp()
     log.info("CosmicStorage exited with code %s", returnCode)
     sys.exit(returnCode)

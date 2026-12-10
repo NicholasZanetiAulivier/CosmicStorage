@@ -157,6 +157,32 @@
        </property>
       </widget>
      </item>
+     <item>
+      <widget class="QPushButton" name="importButton">
+       <property name="toolTip">
+        <string>Restore the file list (and settings, key) from a backup</string>
+       </property>
+       <property name="text">
+        <string>Import</string>
+       </property>
+       <property name="flat">
+        <bool>true</bool>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="exportButton">
+       <property name="toolTip">
+        <string>Save the file list, settings and encryption key to a backup file</string>
+       </property>
+       <property name="text">
+        <string>Export</string>
+       </property>
+       <property name="flat">
+        <bool>true</bool>
+       </property>
+      </widget>
+     </item>
     </layout>
    </item>
    <item>

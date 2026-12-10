@@ -226,3 +226,9 @@ __marimo__/
 
 *.ini
 botapi/
+
+# CosmicStorage backups and keys (secrets)
+*.csbackup
+*.csdb
+*.before-import
+encryption.key*

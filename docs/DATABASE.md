@@ -5,7 +5,7 @@
 > authority. See [README.md](README.md) for the full notice.
 
 All SQL lives in `src/services/DatabaseService.py` (class `DatabaseManager`). The DDL is in `res/sql/schema.sql`.
-Current schema version: **3**, stored in `PRAGMA user_version`.
+Current schema version: **4** (parts are stored encrypted; sizes in the database are of the unencrypted content), stored in `PRAGMA user_version`.
 
 ## Tables
 

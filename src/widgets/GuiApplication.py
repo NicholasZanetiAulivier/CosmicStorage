@@ -59,6 +59,12 @@ class Application(QApplication):
                 self.explorerWidget.close()
                 BotApiServer.stop()     #the settings may change; the explorer starts it again (with the new settings) on Start
                 self.startUpWidget.show(skipIfSaved=False)
+            case Signals.BACKUP_IMPORTED:
+                self.explorerWidget.close()     #also: no database backup on quit until Start was pressed again
+                BotApiServer.stop()
+                self.explorerWidget.reset()
+                self.startUpWidget.loadSettings()
+                self.startUpWidget.show(skipIfSaved=False)
 
     def runApp(self):
         """Show the first screen and enter the Qt event loop; returns the exit code."""

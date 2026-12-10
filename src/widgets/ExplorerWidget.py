@@ -3,7 +3,7 @@
 OVERVIEW
   ExplorerWidget  wraps the loaded QWidget (a plain Python object, not a QWidget subclass).
                   Child widgets are found by Designer objectName: upButton, refreshButton,
-                  newFolderButton, downloadButton, plusButton, pathEdit, searchEdit, table.
+                  newFolderButton, downloadButton, plusButton, exportButton, importButton, pathEdit, searchEdit, table.
   EventFilter     makes the page (and the table) accept files dragged in from the OS file manager.
   CallbackFilter  event filter that hands events to a method (used for the table's own row drag & drop).
   UploadWorker    QRunnable that uploads files to Telegram on a pool thread.
@@ -17,6 +17,7 @@ UPLOAD FLOW  ("+" button or drag & drop)
     dialog opens (modal) and UploadWorker(paths, currentParent) starts on self.threadPool
     folders are opened up first (UploadWorker._scan), then for each file: stream one part (<= ~2 GB local, 20 MB cloud) -> TelegramManager.sendDocumentPart -> collect FilePart
                    (progress signals feed the dialog's two bars; Cancel aborts the stream)
+                   every part is encrypted while it is read (services/CryptoService.py)
                    the file's SHA-256 is computed from the very bytes being sent (no second read)
     after ALL files are on Telegram: DatabaseManager.addTree() stores folders and files in ONE transaction.
     If the user cancels, nothing is written, not even the files that were already uploaded.
@@ -59,7 +60,11 @@ STATE: self.currentParent is the id of the directory being shown (DatabaseManage
 The toolbar's "Start Up" button (backButton) sends Signals.GO_TO_START_UP; Application then shows the
 start-up screen again. It is disabled while an upload runs.
 
-On quit (Application.aboutToQuit) backupDatabase() uploads db.sqlite3 to the chat, if Telegram was connected.
+On quit (Application.aboutToQuit) backupDatabase() uploads an encrypted copy of the database to the chat, if
+Telegram was connected.
+
+EXPORT / IMPORT (toolbar): database, settings and encryption key as one file (widgets/BackupDialogs.py). After an
+import the app goes back to the start-up screen with the imported settings.
 
 DELETE (Del or right-click, multi-selection): a dialog lists everything that will go, then the index entries are
 removed. The messages stay in the Telegram chat.
@@ -97,6 +102,9 @@ from functools import partial
 from services.DatabaseService import DatabaseManager, FilePart, MoveBlocked
 from services.TelegramManager import TelegramManager
 from services.BotApiServer import BotApiServer, BotApiError
+from services.BackupService import encryptedDatabaseBackup
+from services.CryptoService import EncryptingReader, encryptedSize, plainCapacity, loadOrCreateKey
+from widgets.BackupDialogs import exportDialog, importDialog
 from widgets.UploadProgressDialog import UploadProgressDialog
 from widgets.DownloadProgressDialog import DownloadProgressDialog
 from widgets.DownloadWorker import DownloadWorker
@@ -199,17 +207,15 @@ class UploadCancelled(Exception):
 
 class _HashingReader:
     """Passes read() on to an open file and feeds everything that was read into `digest`, so the checksum
-    covers exactly the bytes that were sent. `count` is the number of bytes read so far."""
+    covers exactly the bytes that were encrypted and sent."""
 
     def __init__(self, fp, digest):
         self._fp = fp
         self._digest = digest
-        self.count = 0
 
     def read(self, n: int = -1) -> bytes:
         data = self._fp.read(n)
         self._digest.update(data)
-        self.count += len(data)
         return data
 
 
@@ -442,7 +448,8 @@ class UploadWorker(QRunnable):
         Raises UploadCancelled (from inside the stream) if cancel() was called.
         """
         total = path.stat().st_size
-        partSize = tg.maxPartSize
+        key = loadOrCreateKey()
+        partSize = plainCapacity(tg.maxPartSize)       #what still fits into one message once encrypted
         partCount = ceil(total / partSize)
         label = f"[{number}/{fileCount}] {path.name}"
         uploadLog.info("%s: %s in %d part(s)", label, formatSize(total), partCount)
@@ -466,7 +473,7 @@ class UploadWorker(QRunnable):
                 raise UploadCancelled()
             if local:
                 return
-            sentInPart = min(sentInPart + n, partBytes)     #the request body is slightly larger than the part (multipart framing)
+            sentInPart = min(sentInPart + n, partBytes)     #the request body is slightly larger than the part (encryption, framing)
             self._report(sentBefore + sentInPart, total)
 
         parts: list[FilePart] = []
@@ -485,11 +492,10 @@ class UploadWorker(QRunnable):
                 if local:
                     self.signals.fileWaiting.emit(sentBefore, total, order, partCount)
                 uploadLog.info("%s: uploading part %d/%d (%s)...", label, order, partCount, formatSize(size))
-                res = tg.sendDocumentPart(reader, size, path.name, onBytes)
+                encrypted = EncryptingReader(reader, size, key)
+                res = tg.sendDocumentPart(encrypted, encryptedSize(size), "part", onBytes)
                 if res == None:
                     raise RuntimeError(f"Telegram rejected part {order}/{partCount}")
-                if reader.count != sentBefore + size:     #the file got shorter after its size was read
-                    raise RuntimeError("the file changed while it was being uploaded")
                 result = res["result"]
                 doc = result["document"]
                 parts.append(FilePart(order, doc["file_id"], doc["file_unique_id"], result.get("message_id"), size))
@@ -544,6 +550,11 @@ class ExplorerWidget:
         self.downloadButton: QPushButton = self.page.downloadButton
         self.downloadButton.setIcon(style.standardIcon(QStyle.StandardPixmap.SP_ArrowDown))
         self.downloadButton.clicked.connect(self.handleDownload)
+
+        self.exportButton: QPushButton = self.page.exportButton
+        self.exportButton.clicked.connect(self.handleExport)
+        self.importButton: QPushButton = self.page.importButton
+        self.importButton.clicked.connect(self.handleImport)
 
         self.pathEdit: QLineEdit = self.page.pathEdit
         self.searchEdit: QLineEdit = self.page.searchEdit
@@ -626,18 +637,34 @@ class ExplorerWidget:
         self.loadFileList()
 
     def backupDatabase(self):
-        """On shutdown (Application.aboutToQuit, before the local Bot API server stops) the database
-        file, the index of everything stored, is uploaded to Telegram as a backup."""
+        """On shutdown (Application.aboutToQuit, before the local Bot API server stops) an encrypted copy of
+        the database, the index of everything stored, is uploaded to Telegram as a backup."""
         if not self.connected:
             return
-        log.info("Uploading a backup of the database to Telegram...")
+        log.info("Uploading an encrypted backup of the database to Telegram...")
         try:
-            with open(DatabaseManager.dbPath(), 'rb') as currFile:
-                ok = self.tg.sendDocument(currFile, "db.sqlite3") != None
+            ok = self.tg.sendDocument(encryptedDatabaseBackup()) != None
         except Exception as e:
             log.error("Database backup failed (%s)", type(e).__name__)
             ok = False
         log.info("Database backup %s", "uploaded" if ok else "FAILED (see the error above)")
+
+    @Slot()
+    def handleExport(self):
+        if not self.busy:
+            exportDialog(self.page)
+
+    @Slot()
+    def handleImport(self):
+        if not self.busy and importDialog(self.page):
+            self.sendSignal(Signals.BACKUP_IMPORTED)
+
+    def reset(self):
+        """Forget everything about the previous database (after an import) and show the root folder."""
+        self.clipboard = None
+        self.searchEdit.clear()
+        self.currentParent = DatabaseManager.ROOT_ID
+        self.loadFileList()
 
     def onFilesUpload(self, fileNames):
         """Start uploading local files (list of paths) into the directory currently shown.
@@ -685,7 +712,7 @@ class ExplorerWidget:
 
     def _setBusy(self, busy: bool):
         self.busy = busy
-        for button in (self.plusButton, self.backButton, self.newFolderButton):
+        for button in (self.plusButton, self.backButton, self.newFolderButton, self.exportButton, self.importButton):
             button.setEnabled(not busy)
         self.updateDownloadButton()
 

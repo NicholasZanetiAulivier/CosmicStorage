@@ -129,3 +129,9 @@ button. Both rely on the worker signals having the **same names and signatures**
 * Icons: `res/icons/{plus,reload,up}.png`; folder/file/new-folder/download icons come from `QStyle` standard pixmaps so they
   follow the OS theme. The app icon is `res/icon.png`.
 * `Application.loader` and `widgets.utils.loader` are both `QUiLoader` instances; `loadUiFile` uses the one in `utils`.
+
+## Export / Import
+
+Toolbar buttons in the explorer, plus **Import backup...** on the start-up screen. Dialogs are in
+`widgets/BackupDialogs.py`. An import sends `Signals.BACKUP_IMPORTED`: the explorer reloads from the root and the
+start-up screen is shown with the imported settings, so Start reconnects with them.

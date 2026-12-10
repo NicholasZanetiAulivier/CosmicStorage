@@ -1,8 +1,8 @@
 """Downloads files and folders from Telegram into a local folder (runs on a QThreadPool thread).
 
 HOW A FILE IS PUT TOGETHER
-  Its parts (file_parts, in part_order) are appended one after another to a temporary '<random>.part' file in the
-  target folder. Only when every part arrived with the size stored in the database AND the SHA-256 of the joined
+  Its parts (file_parts, in part_order) are fetched one at a time into '<random>.enc', decrypted
+  (services/CryptoService.py) and appended to a temporary '<random>.part' file, both in the target folder. Only when every part arrived with the size stored in the database AND the SHA-256 of the joined
   file equals the one stored at upload is it renamed to the real name, so a failed, cancelled or corrupted
   download never leaves a file behind.
 
@@ -23,6 +23,7 @@ from time import perf_counter
 from PySide6.QtCore import QObject, QRunnable, Signal, Slot
 
 from core.logger import getLogger
+from services.CryptoService import decryptStream, encryptedSize, loadOrCreateKey
 from services.DatabaseService import DatabaseManager
 from services.TelegramManager import TelegramManager, CLOUD_PART_SIZE
 from widgets.utils import formatSize, describeError
@@ -232,31 +233,46 @@ class DownloadWorker(QRunnable):
         total = node["size_bytes"]
         if [p.order for p in parts] != list(range(1, len(parts) + 1)) or sum(p.size for p in parts) != total:
             raise RuntimeError("the database is missing parts of this file")
-        if not tg.isLocal and any(p.size > CLOUD_PART_SIZE for p in parts):
+        if not tg.isLocal and any(encryptedSize(p.size) > CLOUD_PART_SIZE for p in parts):
             raise RuntimeError("it has parts over 20 MB: switch on local mode to download it")
         log.info("[%d/%d] %s: %s in %d part(s)", number, fileCount, node["name"], formatSize(total), len(parts))
         self.signals.fileStarted.emit(number, fileCount, node["name"], total)
 
-        temp = folder / f"{uuid.uuid4().hex}.part"
-        done = 0
+        key = loadOrCreateKey()
+        name = uuid.uuid4().hex
+        temp = folder / f"{name}.part"
+        encrypted = folder / f"{name}.enc"          #the part being fetched, as stored on Telegram
+        done = 0            #bytes of the file in the parts that are decrypted
+        received = 0        #bytes of the current part
+        partSize = 0
 
-        def onBytes(n: int):
-            nonlocal done
+        def checkCancel(_n: int = 0):
             if self._cancel.is_set():
                 raise DownloadCancelled()
-            done += n
-            self._report(done, total)
+
+        def onBytes(n: int):
+            nonlocal received
+            checkCancel()
+            received += n
+            self._report(done + min(received, partSize), total)
 
         try:
             temp.touch(exist_ok=False)
             for part in parts:
-                if self._cancel.is_set():
-                    raise DownloadCancelled()
+                checkCancel()
                 if tg.isLocal:                          #no progress while the server fetches the part
                     self.signals.fileWaiting.emit(done, total, part.order, len(parts))
-                got = tg.downloadPart(part.tgFileId, temp, onBytes)
-                if got != part.size:
-                    raise RuntimeError(f"part {part.order} is incomplete ({got} of {part.size} bytes)")
+                received, partSize = 0, part.size
+                got = tg.downloadPart(part.tgFileId, encrypted, onBytes)
+                if got != encryptedSize(part.size):
+                    raise RuntimeError(f"part {part.order} is incomplete ({got} of {encryptedSize(part.size)} bytes)")
+                with open(encrypted, "rb") as source, open(temp, "ab") as out:
+                    decryptStream(source, out, key, checkCancel)
+                    written = out.tell()
+                encrypted.unlink()
+                done += part.size
+                if written != done:
+                    raise RuntimeError(f"part {part.order} does not have the expected size")
                 self._report(done, total, force=True)
             self._verify(temp, node["sha256"], total)
             final = freePath(folder, safeName(node["name"]))
@@ -264,3 +280,4 @@ class DownloadWorker(QRunnable):
             return final
         finally:
             temp.unlink(missing_ok=True)                #no-op after a successful rename
+            encrypted.unlink(missing_ok=True)

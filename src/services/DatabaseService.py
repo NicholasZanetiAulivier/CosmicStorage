@@ -69,7 +69,7 @@ class DatabaseManager:
 
     DB_FILE = 'db.sqlite3'
     SCHEMA_FILE = 'sql/schema.sql'
-    SCHEMA_VERSION = 3
+    SCHEMA_VERSION = 4
     ROOT_ID = 1
 
     # ------------------------------------------------------------------ setup
@@ -128,6 +128,21 @@ class DatabaseManager:
             log.error("Database setup failed, rolled back")
             self.connection.rollback()
             raise
+
+    @staticmethod
+    def isCurrent(path: Path) -> bool:
+        """True if the database file has exactly this app's schema (used to check a backup before importing it).
+        Only reads; raises sqlite3.Error if the file is damaged or not a database."""
+        with open(resPath(DatabaseManager.SCHEMA_FILE), encoding='utf-8') as f:
+            expected = DatabaseManager._expectedSchema(f.read())
+        con = sqlite3.connect(path)
+        try:
+            if con.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                raise sqlite3.DatabaseError("integrity check failed")
+            return (con.execute("PRAGMA user_version").fetchone()[0] == DatabaseManager.SCHEMA_VERSION
+                    and DatabaseManager._describeSchema(con) == expected)
+        finally:
+            con.close()
 
     @staticmethod
     def _describeSchema(connection) -> dict[tuple[str, str], str]:

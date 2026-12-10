@@ -1,4 +1,6 @@
--- CosmicStorage schema, version 3.
+-- CosmicStorage schema, version 4.
+-- Since version 4 every part on Telegram is encrypted (services/CryptoService.py); sizes here are of the
+-- unencrypted content.
 -- Applied by DatabaseManager (src/services/DatabaseService.py); safe to run repeatedly.
 -- The version number itself is stored in PRAGMA user_version by the application.
 --

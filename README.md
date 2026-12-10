@@ -16,7 +16,9 @@ forms a folder tree like Windows Explorer.
 | Move files and folders by dragging selected rows (Ctrl/Shift-click for several) onto a folder row. Files whose name clashes get ` (2)`, ` (3)`...; folders with the same name merge; a folder moved into itself or its own subfolders is skipped while the other items still move (a message lists what was not moved) | done |
 | Upload via **+** button or drag & drop into the folder you are viewing, with progress dialog (names the destination folder) and Cancel | done |
 | Large files: up to ~2 GB per part with the local Bot API server, 20 MB parts with the hosted API | done |
-| Database backup uploaded to the chat on quit | done |
+| Client-side encryption: every file part is encrypted (AES-256-GCM) before it leaves the computer | done |
+| Encrypted database backup uploaded to the chat on quit | done |
+| Export / Import of the database, `config.ini` and the encryption key | done |
 | Cut / copy / paste (**Ctrl+X / C / V** or right-click), several items at once; folders merge, clashing files get ` (2)` | done |
 | Delete (**Del** or right-click) with a confirmation listing what goes; the uploaded data stays in the Telegram chat | done |
 | Download (double-click a file, right-click, or the toolbar arrow): several items, folders recursively, parts joined in order into a folder you choose; nothing on disk is overwritten | done |
@@ -30,31 +32,28 @@ starting point.
 
 ### Safety and data integrity
 
-1. **Client-side encryption.** Parts are stored in the chat as they are. Encrypting each part before upload (for example
-   AES-GCM with a key derived from a passphrase) would make the app safe for private data. This should be designed before
-   much data is stored: existing files can only be encrypted by uploading them again.
-2. **Real deletion and orphan cleanup.** Delete only removes the index entry; the messages stay in the chat. Use the Bot
+1. **Real deletion and orphan cleanup.** Delete only removes the index entry; the messages stay in the chat. Use the Bot
    API's `deleteMessage` for an optional "delete from Telegram too", a trash with purge, and a cleanup of the parts left
    behind by cancelled or failed uploads.
-3. **Backup and restore.** The database is uploaded on quit, but there is no restore flow. Add a "Restore from Telegram
-   backup" action and periodic backups instead of only on a normal quit.
+2. **Automatic backups and a passphrase.** Export is manual. Periodic backups, and an optional passphrase protecting
+   the exported file (it holds the encryption key), would make losing or leaking it less likely.
 
 ### Transfers
 
-4. **Resume.** A cancelled or failed upload discards everything and a multi-GB file restarts from zero. Record the confirmed
+3. **Resume.** A cancelled or failed upload discards everything and a multi-GB file restarts from zero. Record the confirmed
    parts and continue from the next one.
-5. **Queue and parallelism.** Transfers run one at a time in a modal dialog. A background queue with a small panel (several
+4. **Queue and parallelism.** Transfers run one at a time in a modal dialog. A background queue with a small panel (several
    files at once, pause and resume) would keep the explorer usable.
-6. **Duplicate detection.** Using the stored checksums, warn or skip when a file that is already stored is uploaded again.
+5. **Duplicate detection.** Using the stored checksums, warn or skip when a file that is already stored is uploaded again.
 
 ### Explorer
 
-7. **Search filters.** Search is a name regex only. Add filters for type, size and date, and saved searches.
-8. **Preview and open.** Double-click always downloads. Preview images and text, or download to a temporary folder and open.
-9. **Properties and storage view.** A properties dialog (total size, part count, upload date) and a usage summary by folder
+6. **Search filters.** Search is a name regex only. Add filters for type, size and date, and saved searches.
+7. **Preview and open.** Double-click always downloads. Preview images and text, or download to a temporary folder and open.
+8. **Properties and storage view.** A properties dialog (total size, part count, upload date) and a usage summary by folder
     or type.
-10. **Undo and trash.** Moves and deletes are immediate. A trash folder with restore would make mistakes recoverable.
-11. **Export.** Export a folder's index as JSON, or a manifest, so the data can be rebuilt without the app.
+9. **Undo and trash.** Moves and deletes are immediate. A trash folder with restore would make mistakes recoverable.
+10. **Export.** Export a folder's index as JSON, or a manifest, so the data can be rebuilt without the app.
 
 ### Smaller things
 
@@ -65,7 +64,7 @@ starting point.
 ## Requirements
 
 * Python 3.10+
-* `pip install -r requirements.txt` (PySide6, requests)
+* `pip install -r requirements.txt` (PySide6, requests, cryptography)
 * A Telegram bot token from [@BotFather](https://t.me/BotFather) and the id of the chat the bot posts into
 * Optional, for files over 20 MB parts: an API ID / API Hash from <https://my.telegram.org> and the
   `telegram-bot-api` server binary. See [docs/LOCAL_BOT_API.md](docs/LOCAL_BOT_API.md).
@@ -83,8 +82,25 @@ On first start enter the bot token and chat id (and optionally API ID/Hash). The
 brings it back. For more terminal output set `COSMICSTORAGE_LOG_LEVEL=DEBUG`.
 
 `config.ini` and `db.sqlite3` are created in the project root (in `%LocalAppData%\CosmicStorage` in an installed app).
-**`db.sqlite3` is the only index of what is stored on Telegram. Keep it safe.** A copy is uploaded to
+**`db.sqlite3` is the only index of what is stored on Telegram. Keep it safe.** An encrypted copy is uploaded to
 the chat whenever the app is closed normally.
+
+## Encryption and backups
+
+On the first start the app creates a random 256-bit key. It is stored apart from the app and its data, so updating or
+uninstalling does not touch it: `%AppData%\CosmicStorageKeys\encryption.key` on Windows,
+`~/.config/CosmicStorageKeys/` elsewhere. Every file part and the database backup sent to the chat are encrypted with
+it, and file names are not sent.
+
+**If the key is lost, the files cannot be recovered.** Press **Export** to save a `.csbackup` file with the database,
+`config.ini` and the key, and **Import** (explorer or start-up screen) to restore it, for example on another computer.
+That file is *not* encrypted and contains the bot token: keep it private. Export again after uploading more files.
+
+Import also reads the `cosmicstorage-database.csdb` backup from the chat (download it with Telegram first). It holds
+only the database, so the matching key must already be on the computer.
+
+The encryption protects what is in Telegram. It does not protect the files from someone with access to your user
+account. Anything uploaded by earlier versions is still unencrypted in the chat; delete those messages by hand.
 
 ## Modes
 
@@ -106,11 +122,13 @@ src/
   services/
     DatabaseService.py     all SQL (tree of nodes + file parts, schema check)
     TelegramManager.py     Telegram Bot API client (sendDocument, getFile, ...)
+    CryptoService.py       encryption key and encrypted format
+    BackupService.py       export / import, encrypted database backup
     BotApiServer.py        runs the local telegram-bot-api server as a child process
   widgets/                 PySide6 screens: start-up, explorer, upload progress dialog
 res/
   ui/*.ui                  screens designed in Qt Designer (widgets are looked up by objectName)
-  sql/schema.sql           database schema (version 3)
+  sql/schema.sql           database schema (version 4)
   icon.png, icons/
 docs/LOCAL_BOT_API.md      local server setup, building, config reference, test checklist
 ```
@@ -131,7 +149,7 @@ Leave out `--add-binary` for a cloud-mode-only build. See
 
 ## Database
 
-SQLite, schema version 3: a `nodes` table (files and folders as an adjacency-list tree, root id 1, with a
+SQLite, schema version 4: a `nodes` table (files and folders as an adjacency-list tree, root id 1, with a
 SHA-256 for every file) and `file_parts` (Telegram `file_id` of every part).
 
 **There are no migrations.** A database with a different schema (including those of earlier versions of

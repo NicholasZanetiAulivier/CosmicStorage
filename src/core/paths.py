@@ -2,6 +2,7 @@ r"""Where things live, before and after PyInstaller.
 
 * bundleDir(): read-only assets shipped with the app (res/). Frozen builds unpack them
   into sys._MEIPASS; during development they sit in the working directory.
+* keyDir(): the encryption key only. Deliberately apart from the two below, so no update or uninstall touches it.
 * dataDir(): files the app writes and must keep between runs (config.ini, the database, bin/, botapi/).
   Frozen builds use %LocalAppData%\\CosmicStorage, because the app is installed under C:\\Program Files, which
   a normal user cannot write to. Data that an older build left next to the exe is moved there once.
@@ -66,6 +67,17 @@ def dataDir() -> Path:
     if first_use:
         _migrateLegacyData(target)
     return target
+
+
+def keyDir() -> Path:
+    """Per-user folder of the encryption key, the same for development and installed builds:
+    %AppData%\\CosmicStorageKeys on Windows, ~/.config/CosmicStorageKeys elsewhere.
+    Neither the installer nor the uninstaller knows about it."""
+    if os.name == "nt":
+        base = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
+    else:
+        base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    return Path(base) / "CosmicStorageKeys"
 
 
 def resPath(path: str) -> str:
