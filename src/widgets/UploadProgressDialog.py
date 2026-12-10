@@ -22,13 +22,16 @@ HONEST PROGRESS (local Bot API mode)
   finished              -> the dialog stays open with a summary; the button becomes "Close".
   Close                 -> `closed` is emitted and the explorer lets the user upload again.
 
+FAILED FILES  showFailures() fills failedList (File / Problem) and shows retryButton; clicking it emits retryRequested
+                        with the failures and the explorer starts a worker for just those (begin() then resets the dialog).
+
 Signals of this class are always emitted on the GUI thread, so the explorer may connect plain methods.
 """
 from time import perf_counter
 
 from PySide6.QtCore import QObject, QEvent, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QFontMetrics
-from PySide6.QtWidgets import QDialog, QLabel, QProgressBar, QPushButton, QWidget
+from PySide6.QtWidgets import QDialog, QLabel, QProgressBar, QPushButton, QTreeWidget, QTreeWidgetItem, QWidget
 
 from core.logger import getLogger
 from widgets.utils import loadUiFile, toResPath, formatSize
@@ -64,11 +67,14 @@ class UploadProgressDialog(QObject):
     UI_FILE = "ui/uploadProgress.ui"            #DownloadProgressDialog swaps this
     uploadFinished: Signal = Signal(object)     #the worker's UploadResult, once the upload ended (any way)
     closed: Signal = Signal()                   #the user dismissed the dialog after it finished
+    retryRequested: Signal = Signal(object)     #list of the failures (UploadFailure / DownloadFailure) to try again
 
     def __init__(self, parentPage: QWidget):
         super().__init__(parentPage)
-        self.dialog: QDialog = loadUiFile(toResPath(self.UI_FILE), 460, 300, parentPage)
+        self.dialog: QDialog = loadUiFile(toResPath(self.UI_FILE), None, None, parentPage)   #size comes from the .ui (edit it in Designer)
         d = self.dialog
+        d.setFixedSize(d.size())
+        self.baseHeight = d.height()        #without the list of failed files, which makes the dialog taller (see showFailures)
         self.statusLabel: QLabel = d.statusLabel
         self.overallLabel: QLabel = d.overallLabel
         self.overallBar: QProgressBar = d.overallProgressBar
@@ -79,6 +85,9 @@ class UploadProgressDialog(QObject):
         self.failedLabel: QLabel = d.failedLabel
         self.noteLabel: QLabel = d.noteLabel
         self.cancelButton: QPushButton = d.cancelButton
+        self.failedList: QTreeWidget = d.failedList         #files that failed (hidden while there are none) ...
+        self.retryButton: QPushButton = d.retryButton       #... and the button that tries them again
+        self.failures: list = []
 
         self.worker = None
         self.destination = "/"
@@ -95,6 +104,7 @@ class UploadProgressDialog(QObject):
         self.waitTimer.timeout.connect(self.onWaitTick)
 
         self.cancelButton.clicked.connect(self.onButton)
+        self.retryButton.clicked.connect(self.onRetry)
         d.finished.connect(self.onDialogFinished)       #accept()/reject()/close
         self.guard = _CloseGuard(lambda: self.running, self.requestCancel, d)   #keep a reference
         d.installEventFilter(self.guard)
@@ -111,6 +121,7 @@ class UploadProgressDialog(QObject):
         self.total = max(total, 0)
         self.processed = self.uploaded = self.failed = 0
 
+        self.hideFailures()
         self.statusLabel.setText("Uploading files...")
         self.noteLabel.setText(f"Saving into: {self.destination}")
         self.overallBar.setRange(0, max(self.total, 1))
@@ -144,6 +155,41 @@ class UploadProgressDialog(QObject):
         self.statusLabel.setText("Cancelling...")
         self.noteLabel.setText("Stopping the upload. Nothing will be added.")
         self.worker.cancel()
+
+    def hideFailures(self):
+        self.failures = []
+        self.failedList.clear()
+        self.failedList.setVisible(False)
+        self.retryButton.setVisible(False)
+        self.dialog.setFixedSize(self.dialog.width(), self.baseHeight)
+
+    def showFailures(self, failures: list):
+        """List the files that failed (each has .label and .reason) and offer to try them again."""
+        if not failures:
+            return
+        self.failures = list(failures)
+        self.failedList.clear()
+        for f in self.failures:
+            item = QTreeWidgetItem([f.label, f.reason])
+            item.setToolTip(0, f.label)
+            item.setToolTip(1, f.reason)
+            self.failedList.addTopLevelItem(item)
+        self.failedList.setColumnWidth(0, 250)
+        self.failedList.setVisible(True)
+        self.retryButton.setText(f"Retry failed ({len(self.failures)})")
+        self.retryButton.setEnabled(True)
+        self.retryButton.setVisible(True)
+        d = self.dialog
+        d.setFixedSize(d.width(), self.baseHeight + self.failedList.minimumHeight() + d.layout().spacing())
+
+    @Slot()
+    def onRetry(self):
+        """Ask the explorer to run the failed items again (it calls begin() with a new worker, which resets this dialog)."""
+        if self.running or not self.failures:
+            return
+        self.retryButton.setEnabled(False)
+        log.info("Retry of %d failed item(s) requested by the user", len(self.failures))
+        self.retryRequested.emit(list(self.failures))
 
     @Slot()
     def onButton(self):
@@ -257,8 +303,8 @@ class UploadProgressDialog(QObject):
             self.noteLabel.setText(f"Nothing was added to the database: {result.error}")
         elif result.failed:
             self.statusLabel.setText("Upload finished with errors")
-            self.noteLabel.setText(f"{result.stored} file(s) saved into {self.destination}. Some items could not be uploaded. "
-                                   "See the log for details.")
+            self.noteLabel.setText(f"{result.stored} file(s) saved into {self.destination}. "
+                                   f"{result.failed} item(s) could not be uploaded: see the list below.")
         else:
             self.statusLabel.setText("Upload complete")
             folders = f" in {result.folders} folder(s)" if result.folders else ""
@@ -266,6 +312,7 @@ class UploadProgressDialog(QObject):
             self.fileBar.setValue(FILE_BAR_STEPS)
             self.overallBar.setValue(self.overallBar.maximum())
 
+        self.showFailures(result.failures)
         self.cancelButton.setText("Close")
         self.cancelButton.setEnabled(True)
         self.cancelButton.setFocus()

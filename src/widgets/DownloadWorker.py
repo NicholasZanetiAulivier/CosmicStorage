@@ -14,7 +14,7 @@ CANCEL stops after the current block. Files that were already completed are kept
 import os
 import threading
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePath
 from time import perf_counter
 
@@ -23,7 +23,7 @@ from PySide6.QtCore import QObject, QRunnable, Signal, Slot
 from core.logger import getLogger
 from services.DatabaseService import DatabaseManager
 from services.TelegramManager import TelegramManager, CLOUD_PART_SIZE
-from widgets.utils import formatSize
+from widgets.utils import formatSize, describeError
 
 log = getLogger("download")
 
@@ -55,6 +55,20 @@ class DownloadCancelled(Exception):
 
 
 @dataclass
+class DownloadFailure:
+    """A file or folder that could not be downloaded; enough to try it again (DownloadWorker(retry=...))."""
+    nodeId: int
+    name: str
+    folder: str             #local folder it was being saved into
+    isFolder: bool
+    reason: str
+
+    @property
+    def label(self) -> str:
+        return str(Path(self.folder) / safeName(self.name))
+
+
+@dataclass
 class DownloadResult:
     """Final outcome of one DownloadWorker run."""
     saved: int = 0              #files written to disk
@@ -62,6 +76,7 @@ class DownloadResult:
     folders: int = 0            #folders created or merged into
     cancelled: bool = False
     error: str | None = None    #set when the worker crashed, or with the reason of the first failure
+    failures: list = field(default_factory=list)    #DownloadFailure of every item that failed (empty if the worker crashed)
 
 
 class DownloadSignals(QObject):
@@ -78,9 +93,12 @@ class DownloadSignals(QObject):
 class DownloadWorker(QRunnable):
     PROGRESS_INTERVAL = 0.05    #seconds between progress signals
 
-    def __init__(self, nodeIds: list[int], destination: str):
+    def __init__(self, nodeIds: list[int], destination: str, retry: list[DownloadFailure] | None = None):
+        """`retry`: failures of an earlier run to try again. Each goes back into the folder it failed in, so a file of a
+        downloaded folder lands inside that folder again (`nodeIds` is then ignored)."""
         super().__init__()
-        self.nodeIds = nodeIds                  #files and/or folders picked in the explorer
+        self.retry = retry
+        self.nodeIds = nodeIds if retry is None else [f.nodeId for f in retry]     #files and/or folders picked in the explorer
         self.destination = Path(destination)    #folder chosen by the user
         self.signals = DownloadSignals()
         self._cancel = threading.Event()
@@ -115,7 +133,17 @@ class DownloadWorker(QRunnable):
 
         #An explicit stack, not a recursive closure: a closure that refers to itself keeps `db` alive until the garbage
         #collector runs on some other thread, and sqlite3 connections must be closed on the thread that made them.
-        stack = [(node, self.destination) for node in reversed(db.topLevelNodes(self.nodeIds))]
+        if self.retry is None:
+            stack = [(node, self.destination) for node in reversed(db.topLevelNodes(self.nodeIds))]
+        else:
+            stack = []
+            for f in reversed(self.retry):
+                node = db.getNode(f.nodeId)
+                if node is None:
+                    result.failed += 1
+                    result.failures.append(DownloadFailure(f.nodeId, f.name, f.folder, f.isFolder, "no longer in the index"))
+                    continue
+                stack.append((node, Path(f.folder)))
         while stack and not self._cancel.is_set():
             node, folder = stack.pop()
             if not node["is_directory"]:
@@ -133,6 +161,8 @@ class DownloadWorker(QRunnable):
                     log.warning("Could not create folder %s (%s)", target, type(e).__name__)
                     result.failed += 1
                     result.error = result.error or f"could not create folder '{name}'"
+                    result.failures.append(DownloadFailure(node["id"], node["name"], str(folder), True,
+                                                           f"could not create the folder ({describeError(e)})"))
                     continue
                 result.folders += 1
                 folder = target
@@ -159,7 +189,9 @@ class DownloadWorker(QRunnable):
                     break
                 log.exception("[%d/%d] Download FAILED for %s", number, total, node["name"])
                 result.failed += 1
-                result.error = result.error or f"{node['name']}: {e}"
+                reason = describeError(e)
+                result.error = result.error or f"{node['name']}: {reason}"
+                result.failures.append(DownloadFailure(node["id"], node["name"], str(folder), False, reason))
                 self.signals.fileDone.emit(number, False)
                 continue
             log.info("[%d/%d] Saved %s", number, total, saved)

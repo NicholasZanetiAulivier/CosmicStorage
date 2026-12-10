@@ -223,6 +223,47 @@ class BotApiServer:
         cls.stop()
         raise BotApiError(f"The Bot API server did not open its port in {timeout:.0f}s. {cls._logTail(logFile)}")
 
+    #Sub-folders of <work>/<bot>/ where the server caches files it fetched from Telegram (getFile). The folder's other
+    #content (td.binlog, the database...) is the server's own state and must never be touched.
+    _CACHE_FOLDERS = ("documents", "photos", "videos", "animations", "audios", "voice", "video_notes", "stickers",
+                      "thumbnails", "profile_photos", "temp", "passport", "secret")
+
+    @classmethod
+    def cleanTempFiles(cls) -> tuple[int, int]:
+        """Delete the files the local server cached for downloads, plus its temp folder.
+
+        Returns (files removed, bytes freed). Parts of a finished download are already MOVED out of the cache, so what
+        is left here is the debris of failed or cancelled downloads and of uploads. Does nothing in cloud mode (the
+        folder does not exist). Safe to call while the server runs; a file that is in use is skipped.
+        """
+        work = cls.workDir()
+        folders = [work / "tmp"]
+        if work.is_dir():
+            for bot in work.iterdir():
+                if bot.is_dir() and bot.name != "tmp":
+                    folders += [bot / name for name in cls._CACHE_FOLDERS]
+        files = freed = 0
+        for folder in folders:
+            if not folder.is_dir():
+                continue
+            for entry in list(folder.iterdir()):
+                try:
+                    if entry.is_dir() and not entry.is_symlink():
+                        for f in entry.rglob("*"):
+                            if f.is_file():
+                                files += 1
+                                freed += f.stat().st_size
+                        shutil.rmtree(entry)
+                    else:
+                        size = entry.stat().st_size
+                        entry.unlink()
+                        files += 1
+                        freed += size
+                except OSError as e:
+                    log.warning("Could not delete %s (%s)", entry.name, type(e).__name__)
+        log.info("Cleaned local Bot API temporary files: %d file(s), %d byte(s)", files, freed)
+        return files, freed
+
     @staticmethod
     def _logTail(logFile: Path, lines: int = 5) -> str:
         try:

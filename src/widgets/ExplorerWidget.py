@@ -63,6 +63,16 @@ On quit (Application.aboutToQuit) backupDatabase() uploads db.sqlite3 to the cha
 DELETE (Del or right-click, multi-selection): a dialog lists everything that will go, then the index entries are
 removed. The messages stay in the Telegram chat.
 
+FAILED FILES: when an upload or download ends with errors, its dialog grows a list of the files that failed (path and
+  reason) and a "Retry failed (n)" button. The workers collect them in UploadResult.failures / DownloadResult.failures
+  (UploadFailure / DownloadFailure). Retry starts a new worker with only those items (UploadWorker(retry=...),
+  DownloadWorker(retry=...)); each goes back into the folder it failed in, and what fails again is listed again.
+
+SORTING: click a column header to sort by it (ascending), click it again for descending. The arrow in the header shows
+  the current order. sortRows() orders the rows before the table is filled; folders stay above files in both directions
+  (not in search results), equal values fall back to the name, and "file2" sorts before "file10". The order is kept while
+  navigating, searching and refreshing, and the selection survives a re-sort.
+
 DOWNLOAD (double-click or Enter on a file, right-click, or the toolbar's down arrow; multi-selection): asks for a
   local folder, then DownloadWorker joins each file's parts in order. Folders download with everything inside;
   double-clicking a folder still opens it.
@@ -76,10 +86,11 @@ from PySide6.QtGui import QPalette, QIcon, QDragEnterEvent, QDragMoveEvent, QDra
 from PySide6.QtCore import QMimeData, QPoint, QItemSelectionModel, QStandardPaths
 import json
 import os
+import re
 from core.signals import Signals
 from core.logger import getLogger
 from core.config import localModeEnabled
-from widgets.utils import toResPath, formatSize, formatTimestamp
+from widgets.utils import toResPath, formatSize, formatTimestamp, describeError
 from functools import partial
 from services.DatabaseService import DatabaseManager, FilePart, MoveBlocked
 from services.TelegramManager import TelegramManager
@@ -89,7 +100,7 @@ from widgets.DownloadProgressDialog import DownloadProgressDialog
 from widgets.DownloadWorker import DownloadWorker
 from time import sleep, perf_counter
 from math import ceil
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import threading
 
 from pathlib import Path
@@ -139,12 +150,62 @@ class CallbackFilter(QObject):
         return self.callback(obj, event)
 
 
+#Table columns, in the order loadFileList() fills them. Used by the sorting below.
+COL_NAME, COL_SIZE, COL_TYPE, COL_DATE, COL_LOCATION = range(5)
+
+
+def _naturalKey(text: str) -> list:
+    """'file10' sorts after 'file2' (digit runs compare as numbers, the rest case-insensitively)."""
+    return [(0, int(part), "") if part.isdigit() else (1, 0, part.casefold()) for part in re.split(r"(\d+)", text or "")]
+
+
+def _sortKey(column: int):
+    """Key function for one table column. Dates are UTC ISO 8601 strings, which already sort chronologically."""
+    if column == COL_SIZE:
+        return lambda r: r["size_bytes"] or 0
+    if column == COL_TYPE:
+        return lambda r: _naturalKey("Folder" if r["is_directory"] else (r["mime_type"] or "File"))
+    if column == COL_DATE:
+        return lambda r: r["created_at"] or ""
+    if column == COL_LOCATION:
+        return lambda r: _naturalKey(r.get("location", ""))
+    return lambda r: _naturalKey(r["name"])
+
+
+def sortRows(rows: list[dict], column: int, descending: bool, foldersFirst: bool = True) -> list[dict]:
+    """Rows ordered by a table column.
+
+    Equal values always fall back to the name (ascending), whichever way the column is ordered. With `foldersFirst`
+    (the directory listing) folders stay above files in BOTH directions, like a file manager; search results are mixed.
+    """
+    def order(group: list[dict]) -> list[dict]:
+        group = sorted(group, key=_sortKey(COL_NAME))                           #tie-break, kept by the stable sorts below
+        return sorted(group, key=_sortKey(column), reverse=descending)
+
+    if not foldersFirst:
+        return order(rows)
+    return order([r for r in rows if r["is_directory"]]) + order([r for r in rows if not r["is_directory"]])
+
+
 RowDragMime = "application/x-pystore-nodes"     #JSON list of node ids being dragged inside the explorer table
 
 
 class UploadCancelled(Exception):
     """Raised inside the upload stream when the user pressed Cancel (not an OSError on purpose,
     so `requests`/urllib3 let it through instead of wrapping it)."""
+
+
+@dataclass
+class UploadFailure:
+    """A file or folder that could not be uploaded; enough to try it again (UploadWorker(retry=...))."""
+    path: str               #local path
+    folder: tuple           #key of the explorer folder it belongs in (see UploadWorker._scan); for a folder, its own key
+    isFolder: bool
+    reason: str
+
+    @property
+    def label(self) -> str:
+        return self.path
 
 
 @dataclass
@@ -156,6 +217,7 @@ class UploadResult:
     discarded: int = 0          #files fully uploaded but dropped because the batch was cancelled
     cancelled: bool = False
     error: str | None = None    #set when the database write failed or the worker crashed
+    failures: list = field(default_factory=list)    #UploadFailure of every item that failed
 
 
 class WorkerSignals(QObject):
@@ -189,9 +251,12 @@ class UploadWorker(QRunnable):
 
     PROGRESS_INTERVAL = 0.05    #seconds: progress signals are throttled, the stream reads in ~8 KB blocks
 
-    def __init__(self, files: list[str], parentId: int):
+    def __init__(self, files: list[str], parentId: int, retry: list[UploadFailure] | None = None):
+        """`retry`: failures of an earlier run to try again into the same `parentId`; they keep their folder, so a file
+        of an uploaded folder goes back into that folder (`files` is then ignored)."""
         super().__init__()
-        self.files = files          #absolute local paths
+        self.retry = retry
+        self.files = files if retry is None else [f.path for f in retry]    #absolute local paths
         self.parentId = parentId    #id of the destination directory in `nodes`
         self.signals = WorkerSignals()
         self._cancel = threading.Event()
@@ -220,6 +285,8 @@ class UploadWorker(QRunnable):
             result.stored, result.discarded = 0, 0
             result.failed = len(self.files)
             result.error = f"unexpected error ({type(e).__name__})"
+            result.failures = ([UploadFailure(f.path, f.folder, f.isFolder, result.error) for f in self.retry] if self.retry is not None
+                               else [UploadFailure(f, (), Path(f).is_dir(), result.error) for f in self.files])
         finally:
             db = tg = None
             uploadLog.info("Upload finished in %.1fs: %d stored, %d failed, %d discarded%s", perf_counter() - started,
@@ -231,21 +298,24 @@ class UploadWorker(QRunnable):
         destination = db.getPath(self.parentId)
         uploadLog.info("Upload started: %d item(s) -> %s", len(self.files), destination)
 
-        folders, files, unreadable = self._scan(self.files)
-        total = len(files) + unreadable
+        folders, files, unreadable = self._scan(self.files) if self.retry is None else self._scanRetry(self.retry)
+        total = len(files) + len(unreadable)
         self.signals.scanned.emit(total)
-        for number in range(1, unreadable + 1):
+        for number, failure in enumerate(unreadable, 1):
             result.failed += 1
+            result.failures.append(failure)
             self.signals.fileDone.emit(number, False)
 
         #(folder it goes into, name, mime, parts) of files that are on Telegram
         pending: list[tuple[tuple, str, str | None, list[FilePart]]] = []
-        for number, (folder, path) in enumerate(files, unreadable + 1):
+        pendingPaths: list[Path] = []       #local file of each `pending` entry, for the failure list
+        for number, (folder, path) in enumerate(files, len(unreadable) + 1):
             if self._cancel.is_set():
                 break
             if not path.is_file():
                 uploadLog.warning("[%d/%d] Skipped %s: not a regular file", number, total, path.name)
                 result.failed += 1
+                result.failures.append(UploadFailure(str(path), folder, False, "not a regular file"))
                 self.signals.fileDone.emit(number, False)
                 continue
             try:
@@ -256,9 +326,11 @@ class UploadWorker(QRunnable):
                 #Parts already sent stay on Telegram but nothing is written to the database
                 uploadLog.exception("[%d/%d] Upload FAILED for %s", number, total, path.name)
                 result.failed += 1
+                result.failures.append(UploadFailure(str(path), folder, False, describeError(e)))
                 self.signals.fileDone.emit(number, False)
                 continue
             pending.append((folder, path.name, mimetypes.guess_type(path.name)[0], parts))
+            pendingPaths.append(path)
             self.signals.fileDone.emit(number, True)
 
         if self._cancel.is_set():
@@ -277,39 +349,68 @@ class UploadWorker(QRunnable):
                 uploadLog.exception("Writing the uploaded files to the database FAILED")
                 result.failed += len(pending)
                 result.error = f"could not save to the database ({type(e).__name__})"
+                result.failures += [UploadFailure(str(p), entry[0], False, result.error) for p, entry in zip(pendingPaths, pending)]
 
-    def _scan(self, paths: list[str]) -> tuple[list[tuple], list[tuple[tuple, Path]], int]:
+    def _scan(self, paths: list[str]) -> tuple[list[tuple], list[tuple[tuple, Path]], list[UploadFailure]]:
         """Open up the dropped folders. Returns (folders, files, unreadable).
 
         A folder is a tuple of keys leading to it from the destination, e.g. ((0, "Photos"), "2024"); parents come
         before children. The number in the first key keeps two dropped folders with the same name apart.
         `files` is a list of (folder, local path), where folder () is the destination itself.
-        `unreadable` counts folders that could not be listed.
+        `unreadable` lists the folders that could not be listed, as failures.
         """
         folders: list[tuple] = []
         files: list[tuple[tuple, Path]] = []
-        unreadable = 0
-
-        def onError(e: OSError):
-            nonlocal unreadable
-            unreadable += 1
-            uploadLog.warning("Could not read folder %s (%s)", e.filename, type(e).__name__)
-
+        unreadable: list[UploadFailure] = []
         for index, entry in enumerate(paths):
             top = Path(entry)
             if not top.is_dir():
                 files.append(((), top))
                 continue
-            topKey = ((index, top.name or "Folder"),)
-            for current, subfolders, names in os.walk(top, onerror=onError):     #does not follow links to folders
-                if self._cancel.is_set():
-                    break
-                here = Path(current)
-                key = topKey + here.relative_to(top).parts
-                folders.append(key)
-                subfolders[:] = sorted(d for d in subfolders if not (here / d).is_symlink())
-                files.extend((key, here / name) for name in sorted(names))
+            self._walk(top, ((index, top.name or "Folder"),), folders, files, unreadable)
         return folders, files, unreadable
+
+    def _scanRetry(self, items: list[UploadFailure]) -> tuple[list[tuple], list[tuple[tuple, Path]], list[UploadFailure]]:
+        """Like _scan, for the failures of an earlier run: each keeps the folder key it had, so it ends up in the same
+        folder. Folders that already exist are merged into, so only the failed items are added."""
+        folders: dict[tuple, None] = {}         #ordered set: parents before children
+        files: list[tuple[tuple, Path]] = []
+        unreadable: list[UploadFailure] = []
+
+        def addWithParents(key: tuple):
+            for i in range(1, len(key) + 1):
+                folders.setdefault(key[:i])
+
+        for item in items:
+            if item.isFolder:
+                found: list[tuple] = []
+                self._walk(Path(item.path), item.folder, found, files, unreadable)
+                for key in found:
+                    addWithParents(key)
+            else:
+                addWithParents(item.folder)
+                files.append((item.folder, Path(item.path)))
+        return list(folders), files, unreadable
+
+    def _walk(self, top: Path, topKey: tuple, folders: list[tuple], files: list[tuple[tuple, Path]], unreadable: list[UploadFailure]):
+        """Add the folder `top` (explorer key `topKey`) and everything in it to `folders` / `files`."""
+        def onError(e: OSError):
+            where = Path(e.filename or top)
+            try:
+                key = topKey + where.relative_to(top).parts
+            except ValueError:
+                key = topKey
+            unreadable.append(UploadFailure(str(where), key, True, describeError(e)))
+            uploadLog.warning("Could not read folder %s (%s)", where.name, type(e).__name__)
+
+        for current, subfolders, names in os.walk(top, onerror=onError):     #does not follow links to folders
+            if self._cancel.is_set():
+                break
+            here = Path(current)
+            key = topKey + here.relative_to(top).parts
+            folders.append(key)
+            subfolders[:] = sorted(d for d in subfolders if not (here / d).is_symlink())
+            files.extend((key, here / name) for name in sorted(names))
 
     def _report(self, sent: int, total: int, force: bool = False):
         now = perf_counter()
@@ -366,7 +467,7 @@ class UploadWorker(QRunnable):
                 uploadLog.info("%s: uploading part %d/%d (%s)...", label, order, partCount, formatSize(size))
                 res = tg.sendDocumentPart(currFile, size, path.name, onBytes)
                 if res == None:
-                    raise RuntimeError(f"Telegram rejected part {order}/{partCount} (see the error above)")
+                    raise RuntimeError(f"Telegram rejected part {order}/{partCount}")
                 result = res["result"]
                 doc = result["document"]
                 parts.append(FilePart(order, doc["file_id"], doc["file_unique_id"], result.get("message_id"), size))
@@ -435,6 +536,15 @@ class ExplorerWidget:
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)    #double-click opens, it must not edit
         self.table.cellDoubleClicked.connect(self.handleOpenRow)
         self.table.itemSelectionChanged.connect(self.updateDownloadButton)
+        #Sorting: click a column header to sort by it, click again to flip ascending/descending. Done by sortRows() when the
+        #table is filled (not by Qt's own sorting, which would re-sort rows while they are being filled or renamed).
+        self.sortColumn, self.sortDescending = COL_NAME, False
+        header = self.table.horizontalHeader()
+        header.setSectionsClickable(True)
+        header.setSortIndicatorShown(True)
+        header.sectionPressed.disconnect()      #the view's own handler would select the whole column (= every row) on a click
+        header.sectionEntered.disconnect()
+        header.sectionClicked.connect(self.onHeaderClicked)
         #In-place rename. Rows are not editable until F2/"Rename" makes the Name cell of ONE row editable (see startRename).
         self.renamingId: int | None = None      #node id being renamed, None = not renaming
         self.renameNewName: str | None = None  #text the user typed (set by onItemChanged)
@@ -460,8 +570,10 @@ class ExplorerWidget:
         self.uploadDialog = UploadProgressDialog(self.page)
         self.uploadDialog.uploadFinished.connect(self.onUploadFinished)
         self.uploadDialog.closed.connect(self.onTransferDialogClosed)
+        self.uploadDialog.retryRequested.connect(self.retryUpload)
         self.downloadDialog = DownloadProgressDialog(self.page)
         self.downloadDialog.closed.connect(self.onTransferDialogClosed)
+        self.downloadDialog.retryRequested.connect(self.retryDownload)
         self.downloadDir = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DownloadLocation)   #last chosen
 
         #Row drag & drop (move): see viewportEvent(). Qt's own item drag is off; the viewport accepts drops
@@ -522,6 +634,25 @@ class ExplorerWidget:
         self.uploadDialog.begin(self.worker, len(fileNames), destination)     #connects to the worker's signals and opens the dialog
         self.threadPool.start(self.worker)
 
+    def retryUpload(self, failures: list[UploadFailure]):
+        """\"Retry failed\" in the upload dialog (which stays open, so `busy` stays set): upload only those items again."""
+        parentId = self.worker.parentId
+        destination = ExplorerWidget.db.getPath(parentId)
+        log.info("Retrying %d failed upload item(s) into %s", len(failures), destination)
+        self.worker = UploadWorker(files=[], parentId=parentId, retry=failures)
+        self.uploadDialog.begin(self.worker, len(failures), destination)
+        self.uploadDialog.noteLabel.setText(f"Retrying {len(failures)} failed item(s) into: {destination}")
+        self.threadPool.start(self.worker)
+
+    def retryDownload(self, failures: list):
+        """\"Retry failed\" in the download dialog: download only those items again, into the folders they failed in."""
+        destination = str(self.downloadWorker.destination)
+        log.info("Retrying %d failed download item(s)", len(failures))
+        self.downloadWorker = DownloadWorker([], destination, retry=failures)
+        self.downloadDialog.begin(self.downloadWorker, len(failures), destination)
+        self.downloadDialog.noteLabel.setText(f"Retrying {len(failures)} failed item(s). Saving to: {destination}")
+        self.threadPool.start(self.downloadWorker)
+
     def onUploadFinished(self, result: UploadResult):
         """The worker ended (done, failed or cancelled): show what is now in the database."""
         self.loadFileList()
@@ -557,6 +688,10 @@ class ExplorerWidget:
             rows = ExplorerWidget.db.listChildren(self.currentParent)
             log.debug("Listing directory id %d: %d entrie(s)", self.currentParent, len(rows))
 
+        if not searching and self.sortColumn == COL_LOCATION:       #that column is hidden outside of searches
+            self.sortColumn, self.sortDescending = COL_NAME, False
+        rows = sortRows(rows, self.sortColumn, self.sortDescending, foldersFirst=not searching)
+
         self.pathEdit.setText(ExplorerWidget.db.getPath(self.currentParent))
         self.upButton.setEnabled(self.currentParent != DatabaseManager.ROOT_ID)     #nothing above the root
 
@@ -591,10 +726,37 @@ class ExplorerWidget:
                 self.table.selectRow(i)
                 self.table.scrollToItem(self.table.item(i, 0))
 
+        self.table.horizontalHeader().setSortIndicator(
+            self.sortColumn, Qt.SortOrder.DescendingOrder if self.sortDescending else Qt.SortOrder.AscendingOrder)
         self.table.resizeColumnsToContents()
         self.table.resizeRowsToContents()
         self._markCut()
         self.updateDownloadButton()
+
+    @Slot(int)
+    def onHeaderClicked(self, column: int):
+        """Header click: sort by that column (ascending first); clicking the sorted column flips the direction."""
+        if self.renamingId is not None:         #redrawing the table now would destroy the rename editor
+            return
+        if column == self.sortColumn:
+            self.sortDescending = not self.sortDescending
+        else:
+            self.sortColumn, self.sortDescending = column, False
+        selected = {i for i in self._selectedIds()}
+        current = self._nodeIdAt(self.table.currentRow()) if self.table.currentRow() >= 0 else None
+        scroll = self.table.verticalScrollBar().value()
+        self.loadFileList()
+        #Same rows selected as before; the table was rebuilt in the new order (and kept the selection of the OLD row numbers)
+        self.table.clearSelection()
+        if selected:
+            model = self.table.selectionModel()
+            for row in range(self.table.rowCount()):
+                nodeId = self._nodeIdAt(row)
+                if nodeId in selected:
+                    model.select(self.table.model().index(row, 0), QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows)
+                if nodeId == current:
+                    model.setCurrentIndex(self.table.model().index(row, 0), QItemSelectionModel.SelectionFlag.NoUpdate)
+        self.table.verticalScrollBar().setValue(scroll)
 
     def show(self):
         """Called by Application after the start-up screen. Blocks (up to ~10 s) until Telegram answers."""

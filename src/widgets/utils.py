@@ -4,6 +4,7 @@ from PySide6.QtWidgets import QApplication
 from PySide6.QtCore import QFile, QIODevice
 from datetime import datetime
 from core.paths import resPath
+from core.config import optionalReadConfig
 
 loader:QUiLoader = QUiLoader()
 
@@ -40,6 +41,17 @@ def formatSize(size: int) -> str:
             return f"{int(value)} {unit}" if unit == "B" else f"{value:.1f} {unit}"
         value /= 1024
     return f"{value:.1f} TB"
+
+
+def describeError(e: BaseException, limit: int = 200) -> str:
+    """A short, user-presentable reason for an exception. The bot token is masked in case a message contains it."""
+    text = " ".join((e.strerror if isinstance(e, OSError) and e.strerror else str(e)).split()) or type(e).__name__   #no file paths
+    token = optionalReadConfig("TELEGRAM", "BOT_TOKEN")
+    if token:
+        text = text.replace(token, "***")
+    if type(e).__name__ not in text and not isinstance(e, (RuntimeError, OSError)):
+        text = f"{type(e).__name__}: {text}"
+    return text if len(text) <= limit else text[:limit - 1] + "..."
 
 
 def formatTimestamp(value: str) -> str:

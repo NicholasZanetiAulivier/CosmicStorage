@@ -82,6 +82,14 @@ These checks were run by the maintainer and pass. Repeat them after changing the
 4. (Not yet verified) Double-click an uploaded file, pick a folder and compare the result with the original. Repeat
    with a file over 2 GB, and download the same file twice (the first download takes it out of the server's cache).
 
+## Cleaning temporary files
+
+When a download ends (completed, cancelled or with errors) and local mode is on, the download dialog shows a
+**Clean temp files** button. It deletes what the local server cached under `botapi/` (`tmp/` and the per-bot
+`documents/`, `photos/`, ... folders) and reports how much space was freed. Finished parts are moved out of that
+cache, so what remains is mostly the debris of cancelled/failed downloads. The server's own state (database,
+binlog) is never touched.
+
 ## Known limitations
 
 * A file with parts over 20 MB can only be downloaded in local mode.

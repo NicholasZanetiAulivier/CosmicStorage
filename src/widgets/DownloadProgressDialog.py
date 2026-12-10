@@ -3,17 +3,52 @@
 Same widgets and behaviour as the upload dialog (see UploadProgressDialog.py); only the wording differs.
 `destination` passed to begin() is the local folder the files are saved into.
 """
-from PySide6.QtCore import Slot
+from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal, Slot
+from PySide6.QtWidgets import QPushButton
 
+from core.logger import getLogger
+from services.BotApiServer import BotApiServer
+from services.TelegramManager import TelegramManager
 from widgets.UploadProgressDialog import UploadProgressDialog
 from widgets.utils import formatSize
+
+log = getLogger("ui")
+
+
+class _CleanSignals(QObject):
+    done: Signal = Signal(int, int)     #files removed, bytes freed
+    failed: Signal = Signal(str)
+
+
+class _CleanTask(QRunnable):
+    """Deletes the local Bot API server's temporary files off the GUI thread (a cache can hold GBs)."""
+
+    def __init__(self):
+        super().__init__()
+        self.signals = _CleanSignals()
+
+    @Slot()
+    def run(self):
+        try:
+            self.signals.done.emit(*BotApiServer.cleanTempFiles())
+        except Exception as e:
+            log.exception("Cleaning the local Bot API temporary files failed")
+            self.signals.failed.emit(type(e).__name__)
 
 
 class DownloadProgressDialog(UploadProgressDialog):
     UI_FILE = "ui/downloadProgress.ui"
 
+    def __init__(self, parentPage):
+        super().__init__(parentPage)
+        self.cleanButton: QPushButton = self.dialog.cleanButton
+        self.cleanButton.clicked.connect(self.onClean)
+        self._cleaning = None       #keeps the running _CleanTask (and its signals) alive
+
     def begin(self, worker, total: int, destination: str = ""):
         super().begin(worker, total, destination)
+        self.cleanButton.setVisible(False)
+        self.cleanButton.setEnabled(True)
         self.statusLabel.setText("Downloading files...")
         self.noteLabel.setText(f"Saving to: {destination}")
 
@@ -50,13 +85,46 @@ class DownloadProgressDialog(UploadProgressDialog):
             self.noteLabel.setText(f"{saved} before cancelling.")
         elif result.failed:
             self.statusLabel.setText("Download finished with errors")
-            self.noteLabel.setText(f"{saved}. First problem: {result.error}")
+            self.noteLabel.setText(f"{saved}. {result.failed} item(s) failed: see the list below." if result.failures
+                                   else f"{saved}. First problem: {result.error}")
         else:
             self.statusLabel.setText("Download complete")
             self.noteLabel.setText(saved)
             self.fileBar.setValue(self.fileBar.maximum())
             self.overallBar.setValue(self.overallBar.maximum())
+        #The button only makes sense in local mode: that is where the Bot API server caches what it fetched.
+        self.showFailures(result.failures)
+        self.cleanButton.setVisible(TelegramManager().isLocal)
+        self.cleanButton.setText("Clean temp files")
+        self.cleanButton.setEnabled(True)
         self.cancelButton.setText("Close")
         self.cancelButton.setEnabled(True)
         self.cancelButton.setFocus()
         self.uploadFinished.emit(result)
+
+    @Slot()
+    def onClean(self):
+        """Delete the local server's temporary files (leftovers of failed/cancelled downloads, upload temp data)."""
+        if self.running or self._cleaning is not None:
+            return
+        self.cleanButton.setEnabled(False)
+        self.cleanButton.setText("Cleaning...")
+        task = _CleanTask()
+        task.signals.done.connect(self.onCleaned)
+        task.signals.failed.connect(self.onCleanFailed)
+        self._cleaning = task
+        QThreadPool.globalInstance().start(task)
+
+    @Slot(int, int)
+    def onCleaned(self, files: int, freed: int):
+        self._cleaning = None
+        self.cleanButton.setText("Cleaned")
+        self.noteLabel.setText("Temporary files deleted: nothing to clean." if files == 0
+                               else f"Temporary files deleted: {files} file(s), {formatSize(freed)} freed.")
+
+    @Slot(str)
+    def onCleanFailed(self, reason: str):
+        self._cleaning = None
+        self.cleanButton.setText("Clean temp files")
+        self.cleanButton.setEnabled(True)
+        self.noteLabel.setText(f"Could not clean the temporary files ({reason}). See the log for details.")
