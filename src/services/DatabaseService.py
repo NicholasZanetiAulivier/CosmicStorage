@@ -25,7 +25,7 @@ import re
 import shutil
 import sqlite3
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path, PurePath
 
@@ -43,6 +43,20 @@ class FilePart:
     tgUniqueId: str
     tgMessageId: int | None
     size: int               # bytes
+
+
+class MoveBlocked(Exception):
+    """The whole move is impossible (e.g. the destination is not a folder); str(e) can be shown to the user.
+    Nothing was changed. Problems with single items are reported in MoveResult.blocked instead."""
+
+
+@dataclass
+class MoveResult:
+    """What moveNodes did."""
+    moved: int = 0                                          #nodes now in a different directory
+    unchanged: int = 0                                      #nodes that were already in the target directory (left alone)
+    renamed: list[tuple[str, str]] = field(default_factory=list)   #(old name, new name) of files that got a ' (2)' suffix
+    blocked: list[tuple[str, str]] = field(default_factory=list)   #(name, reason) of items that were NOT moved
 
 
 def _regexp(pattern, item):
@@ -292,6 +306,20 @@ class DatabaseManager:
             current = row["id"]
         return current
 
+    def isSameOrDescendant(self, nodeId: int, ancestorId: int) -> bool:
+        """True if `nodeId` is `ancestorId` itself or lies anywhere below it."""
+        return self.connection.execute(
+            """
+            WITH RECURSIVE up(id) AS (
+                SELECT ?
+                UNION ALL
+                SELECT n.parent_id FROM nodes n JOIN up ON n.id = up.id WHERE n.parent_id IS NOT NULL
+            )
+            SELECT 1 FROM up WHERE id = ?
+            """,
+            [nodeId, ancestorId]
+        ).fetchone() is not None
+
     def getDirectorySize(self, directoryId: int) -> int:
         """Total bytes of every file below a directory (recursive)."""
         return self.connection.execute(
@@ -350,6 +378,64 @@ class DatabaseManager:
         with self.transaction() as con:
             con.execute("UPDATE nodes SET name = ? WHERE id = ?", [newName, nodeId])
         log.info("Renamed %s to %s", oldPath, self.getPath(nodeId))
+
+    def moveNodes(self, nodeIds: list[int], targetId: int) -> MoveResult:
+        """Move files and/or directories into the directory `targetId`. Each item is judged on its own:
+        the allowed ones are moved and the blocked ones are left where they are and listed in `result.blocked`.
+
+        Rules per item:
+          * FILES whose name is already used in the target get a free ' (2)', ' (3)' ... name (same as an upload).
+          * DIRECTORIES keep their name. If the target already holds a file or directory with that name
+            (case-insensitive) that folder is blocked.
+          * A directory cannot be moved into itself or into one of its own subdirectories (blocked).
+          * A node that already lives in the target is left alone (counted in `unchanged`).
+          * An unexpected database error on one item blocks only that item (each item runs in its own savepoint).
+        Everything happens in one transaction. Only the rows of the moved nodes change: contents and parts go along.
+        Raises MoveBlocked only when nothing can be moved at all (the target is not a folder).
+        """
+        with self.transaction() as con:
+            target = self.getNode(targetId)
+            if target is None or not target["is_directory"]:
+                raise MoveBlocked("The destination is not a folder.")
+            targetPath = self.getPath(targetId)
+            result = MoveResult()
+            for nodeId in nodeIds:
+                node = self.getNode(nodeId)
+                if node is None:
+                    continue                                    #vanished since the drag started
+                name = node["name"]
+                if nodeId == self.ROOT_ID:
+                    result.blocked.append(("/", "The root folder cannot be moved."))
+                    continue
+                if node["parent_id"] == targetId:
+                    result.unchanged += 1
+                    continue
+                newName = name
+                if node["is_directory"]:
+                    if self.isSameOrDescendant(targetId, nodeId):
+                        result.blocked.append((name, "A folder cannot be moved into itself or one of its own subfolders."))
+                        continue
+                    if self.nameExists(targetId, name):
+                        result.blocked.append((name, f"{targetPath} already contains a file or folder with this name."))
+                        continue
+                else:
+                    newName = self._uniqueName(targetId, name)
+                oldPath = self.getPath(nodeId)
+                con.execute("SAVEPOINT move_one")
+                try:
+                    con.execute("UPDATE nodes SET parent_id = ?, name = ? WHERE id = ?", [targetId, newName, nodeId])
+                except sqlite3.Error as e:
+                    con.execute("ROLLBACK TO move_one")
+                    con.execute("RELEASE move_one")
+                    log.warning("Could not move %s: %s", oldPath, e)
+                    result.blocked.append((name, f"Database error ({type(e).__name__})."))
+                    continue
+                con.execute("RELEASE move_one")
+                result.moved += 1
+                if newName != name:
+                    result.renamed.append((name, newName))
+                log.info("Moved %s to %s", oldPath, self.getPath(nodeId))
+        return result
 
     def createDirectory(self, parentId: int, name: str) -> int:
         """Raises sqlite3.IntegrityError if the name is taken or invalid."""

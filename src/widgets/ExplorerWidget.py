@@ -4,7 +4,8 @@ OVERVIEW
   ExplorerWidget  wraps the loaded QWidget (a plain Python object, not a QWidget subclass).
                   Child widgets are found by Designer objectName: upButton, refreshButton,
                   newFolderButton, plusButton, pathEdit, searchEdit, table.
-  EventFilter     makes the page accept files dragged in from the OS file manager.
+  EventFilter     makes the page (and the table) accept files dragged in from the OS file manager.
+  CallbackFilter  event filter that hands events to a method (used for the table's own row drag & drop).
   UploadWorker    QRunnable that uploads files to Telegram on a pool thread.
   WorkerSignals   Qt signal holder so the worker can report progress to the GUI thread.
   UploadResult    what the worker reports when it ends (stored / failed / discarded / cancelled / error).
@@ -30,6 +31,17 @@ PATH BOX: it is editable. Type a path and press Enter to jump there: '/Photos/20
   folder being viewed), '..' (up); '/' and '\\' both work and names are case-insensitive. A path that does not exist, or that
   points at a file, shows a message and the box returns to the current path. Escape also restores it.
 
+MOVE (drag & drop inside the table): drag one or more selected rows onto a FOLDER row to move them there. The folder
+  under the cursor is highlighted; dropping anywhere else does nothing. Rules (DatabaseManager.moveNodes):
+    * a file whose name already exists in the destination gets ' (2)', ' (3)' ... like an upload;
+    * a folder is never renamed: if the destination already has something with that name that folder is blocked;
+    * a folder cannot be moved into itself or one of its own subfolders (blocked);
+    * an item already inside the destination is left alone.
+  Items are judged one by one: the allowed ones move, the blocked ones stay, and one message lists what was not moved and why.
+  Qt's built-in item drag is switched off (NoDragDrop; it would clear the source cells on a "move"); the drag is started
+  here with a QDrag carrying the node ids as JSON in the custom mime type RowDragMime. Files dragged in from the OS
+  still upload (EventFilter), also when dropped on the table.
+
 RENAME: select a row, then F2 or right-click -> "Rename" edits the Name cell in place (Enter saves, Esc or clicking away
   with no change cancels). The same name rules as for new folders apply; a clash with another entry in that folder
   (case-insensitive) is refused with a message. Only the name changes: contents and Telegram parts are untouched.
@@ -43,20 +55,22 @@ start-up screen again. It is disabled while an upload runs.
 
 On quit (Application.aboutToQuit) backupDatabase() uploads db.sqlite3 to the chat, if Telegram was connected.
 
-Delete / move / download are not wired to the UI yet (the database
+Delete / download are not wired to the UI yet (the database
 layer already supports them: createDirectory, getPath, getParts, ...).
 """
 from PySide6.QtWidgets import (QWidget, QLineEdit, QPushButton, QLabel, QFileDialog, QTableWidgetItem, QTableWidget, QAbstractItemView,
                                QInputDialog, QMessageBox, QMenu, QStyle, QApplication)
 import sqlite3
 from PySide6.QtCore import Qt, Slot, QRunnable, QThreadPool, QObject, QEvent, Signal, QTimer
-from PySide6.QtGui import QIcon, QDragEnterEvent, QDragMoveEvent, QDragLeaveEvent, QDropEvent, QKeySequence, QShortcut
+from PySide6.QtGui import QIcon, QDragEnterEvent, QDragMoveEvent, QDragLeaveEvent, QDropEvent, QKeySequence, QShortcut, QDrag, QBrush
+from PySide6.QtCore import QMimeData, QPoint
+import json
 from core.signals import Signals
 from core.logger import getLogger
 from core.config import localModeEnabled
 from widgets.utils import toResPath, formatSize, formatTimestamp
 from functools import partial
-from services.DatabaseService import DatabaseManager, FilePart
+from services.DatabaseService import DatabaseManager, FilePart, MoveBlocked
 from services.TelegramManager import TelegramManager
 from services.BotApiServer import BotApiServer, BotApiError
 from widgets.UploadProgressDialog import UploadProgressDialog
@@ -99,6 +113,20 @@ class EventFilter(QObject):
                 self.onFiles(files)
                 return True
         return False
+
+
+class CallbackFilter(QObject):
+    """Event filter that calls `callback(obj, event) -> bool` (True = event handled and consumed)."""
+
+    def __init__(self, callback, parent=None):
+        super().__init__(parent)
+        self.callback = callback
+
+    def eventFilter(self, obj, event: QEvent):
+        return self.callback(obj, event)
+
+
+RowDragMime = "application/x-pystore-nodes"     #JSON list of node ids being dragged inside the explorer table
 
 
 class UploadCancelled(Exception):
@@ -371,14 +399,23 @@ class ExplorerWidget:
         self.uploadDialog.uploadFinished.connect(self.onUploadFinished)
         self.uploadDialog.closed.connect(self.onUploadDialogClosed)
 
-        #Drag & drop from the OS: the table must not accept drops itself (it would reject file URLs
-        #and block the event from reaching the page), so the page gets the drops via an event filter.
-        self.table.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
+        #Row drag & drop (move): see viewportEvent(). Qt's own item drag is off; the viewport accepts drops
+        #and its event filters decide: OS file URLs -> upload (EventFilter), our own rows -> move (viewportEvent).
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)    #Ctrl/Shift-click several rows to move them together
+        self.table.setDragDropMode(QAbstractItemView.DragDropMode.NoDragDrop)
         self.table.setAcceptDrops(False)
-        self.table.viewport().setAcceptDrops(False)
+        self.table.viewport().setAcceptDrops(True)
+        self.dragStart: QPoint | None = None    #where the left button went down (viewport coordinates) while it may become a drag
+        self.dragRow = -1                       #the row that was pressed
+        self.dropRow = -1                       #folder row currently highlighted as the drop target
+        self.rowDragFilter = CallbackFilter(self.viewportEvent, self.page)     #keep a reference
+        self.table.viewport().installEventFilter(self.rowDragFilter)
+        #(old comment, still true for the page:) the table must not accept drops itself (it would reject file URLs
+        #and block the event from reaching the page), so the page gets the drops via an event filter.
         self.page.setAcceptDrops(True)
         self.eventFilter = EventFilter(self.onFilesUpload, self.page)   #keep a reference or it is garbage collected
         self.page.installEventFilter(self.eventFilter)
+        self.table.viewport().installEventFilter(self.eventFilter)      #files dropped on the table upload too
 
         self.loadFileList()
 
@@ -434,6 +471,7 @@ class ExplorerWidget:
         Each cell stores the node id in Qt.UserRole so the database row can be found from a table row
         (open a folder, ...). Folders get a folder icon, files a file icon. `selectId` selects that node's row afterwards.
         """
+        self.dropRow = -1
         search = self.searchEdit.text().strip()
         searching = len(search) > 0
         if searching:
@@ -457,11 +495,7 @@ class ExplorerWidget:
 
         for i, row in enumerate(rows):
             isDir = bool(row["is_directory"])
-            flag = Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled
-            if isDir:
-                flag |= Qt.ItemFlag.ItemIsDropEnabled
-            else:
-                flag |= Qt.ItemFlag.ItemIsDragEnabled
+            flag = Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled     #drag & drop is handled by viewportEvent, not by item flags
 
             cells = [
                 row["name"],
@@ -592,6 +626,139 @@ class ExplorerWidget:
         row = self.table.currentRow()
         if row >= 0:
             self.openNode(self._nodeIdAt(row))
+
+    # ---- drag & drop: move rows into a folder ----------------------------------------------------
+
+    def viewportEvent(self, obj, event: QEvent) -> bool:
+        """Event filter of the table's viewport. Starts a drag from the rows and handles drops of our own rows.
+        Everything else (and OS file drags, handled by EventFilter) is left alone. All positions are VIEWPORT coordinates."""
+        t = event.type()
+        if t == QEvent.Type.MouseButtonPress:
+            pos = event.position().toPoint()
+            item = self.table.itemAt(pos)
+            ok = event.button() == Qt.MouseButton.LeftButton and item is not None
+            self.dragStart, self.dragRow = (pos, item.row()) if ok else (None, -1)
+            return False                    #the table still does its normal selection
+        if t == QEvent.Type.MouseButtonRelease:
+            self.dragStart = None
+            return False
+        if t == QEvent.Type.MouseMove:
+            if self.dragStart is not None and event.buttons() & Qt.MouseButton.LeftButton and \
+                    (event.position().toPoint() - self.dragStart).manhattanLength() >= QApplication.startDragDistance():
+                self.dragStart = None
+                self.startRowDrag()
+                return True
+            return False
+        if t in (QEvent.Type.DragEnter, QEvent.Type.DragMove) and event.mimeData().hasFormat(RowDragMime):
+            event.setDropAction(Qt.DropAction.MoveAction)
+            if t == QEvent.Type.DragEnter:
+                #ALWAYS accept the enter: Qt only sends DragMove/Drop to a widget that accepted the enter. The drag starts on the
+                #grabbed row (not a valid target); refusing there made it necessary to leave the table and come back.
+                #Whether the spot under the cursor is a valid target is decided on every DragMove.
+                event.accept()
+            ids = self._decodeDragIds(event.mimeData())
+            target = self._dropTarget(event.position().toPoint(), ids)
+            self._highlightDropRow(self.table.rowAt(event.position().toPoint().y()) if target is not None else -1)
+            if t == QEvent.Type.DragMove:
+                event.accept() if target is not None else event.ignore()
+            return True
+        if t == QEvent.Type.DragLeave:
+            self._highlightDropRow(-1)
+            return False
+        if t == QEvent.Type.Drop and event.mimeData().hasFormat(RowDragMime):
+            ids = self._decodeDragIds(event.mimeData())
+            target = self._dropTarget(event.position().toPoint(), ids)
+            self._highlightDropRow(-1)
+            if target is None:
+                event.ignore()
+                return True
+            event.setDropAction(Qt.DropAction.MoveAction)
+            event.accept()
+            #Not now: the table is rebuilt (and message boxes may open) after the move, which must not happen
+            #inside the drop event of the drag that is still finishing.
+            QTimer.singleShot(0, partial(self.moveInto, ids, target))
+            return True
+        return False
+
+    @staticmethod
+    def _decodeDragIds(mime: QMimeData) -> list[int]:
+        try:
+            return [int(i) for i in json.loads(bytes(mime.data(RowDragMime)).decode("utf-8"))]
+        except (ValueError, TypeError):
+            return []
+
+    def _dropTarget(self, pos: QPoint, draggedIds: list[int]) -> int | None:
+        """Node id of the folder row under `pos` if the dragged rows may be dropped on it, else None."""
+        row = self.table.rowAt(pos.y())
+        nodeId = self._nodeIdAt(row) if row >= 0 else None
+        if nodeId is None or nodeId in draggedIds or not draggedIds or self.uploading:
+            return None
+        node = ExplorerWidget.db.getNode(nodeId)
+        return nodeId if node and node["is_directory"] else None
+
+    def _highlightDropRow(self, row: int):
+        """Tint the folder row that would receive the drop (-1 = none). Rebuilding the table also clears it."""
+        if row == self.dropRow:
+            return
+        tint = QBrush(self.table.palette().highlight().color().lighter(150))
+        for r, brush in ((self.dropRow, None), (row, tint)):
+            for col in range(self.table.columnCount()):
+                item = self.table.item(r, col) if r >= 0 else None
+                if item is not None:
+                    item.setData(Qt.ItemDataRole.BackgroundRole, brush)
+        self.dropRow = row
+
+    def startRowDrag(self):
+        """The mouse moved far enough with the button down on a row: drag the selected rows (or just the pressed one)."""
+        if self.uploading or self.renamingId is not None:
+            return
+        rows = sorted({i.row() for i in self.table.selectedItems()})
+        if self.dragRow not in rows:
+            rows = [self.dragRow]
+        ids = [i for i in (self._nodeIdAt(r) for r in rows) if i is not None]
+        if not ids:
+            return
+        mime = QMimeData()
+        mime.setData(RowDragMime, json.dumps(ids).encode("utf-8"))
+        drag = QDrag(self.table)
+        drag.setMimeData(mime)
+        first = self.table.item(rows[0], 0)
+        if first is not None:
+            drag.setPixmap(first.icon().pixmap(32, 32))
+        log.debug("Dragging %d item(s)", len(ids))
+        drag.exec(Qt.DropAction.MoveAction)
+        self._highlightDropRow(-1)
+
+    def moveInto(self, nodeIds: list[int], targetId: int):
+        """Move the dragged nodes into the folder `targetId` (see DatabaseManager.moveNodes for the rules).
+        Allowed items move even if others are blocked; a message appears only when something was renamed or not moved."""
+        if self.uploading:
+            return
+        try:
+            result = ExplorerWidget.db.moveNodes(nodeIds, targetId)
+        except MoveBlocked as e:
+            log.warning("Move blocked: %s", e)
+            QMessageBox.warning(self.page, "Move", str(e))
+            return
+        except Exception as e:
+            log.exception("Move failed")
+            QMessageBox.warning(self.page, "Move", f"Could not move the items ({type(e).__name__}).")
+            return
+        self.loadFileList()
+        if not result.renamed and not result.blocked:
+            return
+        where = ExplorerWidget.db.getPath(targetId)
+        parts = []
+        if result.moved:
+            parts.append(f"Moved {result.moved} item(s) to {where}.")
+        if result.renamed:
+            parts.append("Renamed because the name was already used there:\n" + "\n".join(f"  {old}  ->  {new}" for old, new in result.renamed))
+        if result.blocked:
+            parts.append("Not moved:\n" + "\n".join(f"  {name}: {reason}" for name, reason in result.blocked))
+        for line in result.blocked:
+            log.warning("Move blocked: %s: %s", *line)
+        box = QMessageBox.warning if result.blocked else QMessageBox.information
+        box(self.page, "Move", "\n\n".join(parts))
 
     @staticmethod
     def checkName(parentId: int, name: str, excludeId: int | None = None) -> str | None:
