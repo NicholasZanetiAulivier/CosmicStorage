@@ -83,7 +83,7 @@ On first start enter the bot token and chat id (and optionally API ID/Hash). The
 `config.ini` and the start-up screen is skipped on later runs; the **Start Up** button in the explorer
 brings it back. For more terminal output set `PYSTORE_LOG_LEVEL=DEBUG`.
 
-`config.ini` and `db.sqlite3` are created in the project root (next to the `.exe` in a built app).
+`config.ini` and `db.sqlite3` are created in the project root (in `%LocalAppData%\PyStore` in an installed app).
 **`db.sqlite3` is the only index of what is stored on Telegram. Keep it safe.** A copy is uploaded to
 the chat whenever the app is closed normally.
 

@@ -2,9 +2,9 @@
 
 * bundleDir(): read-only assets shipped with the app (res/). Frozen builds unpack them
   into sys._MEIPASS; during development they sit in the working directory.
-* dataDir(): files the app writes and must keep between runs (the database).
-  sys._MEIPASS can be a temporary folder that is deleted on exit (one-file builds),
-  so frozen builds use the folder containing the executable instead.
+* dataDir(): files the app writes and must keep between runs (config.ini, the database, bin/, botapi/).
+  Frozen builds use %LocalAppData%\\PyStore, because the app is installed under C:\\Program Files, which
+  a normal user cannot write to. Data that an older build left next to the exe is moved there once.
 
 Rules for future code:
   * Reference anything under res/ ONLY through resPath() (or widgets.utils.toResPath, which
@@ -17,8 +17,11 @@ Rules for future code:
 This module deliberately has no Qt imports so the database layer can use it.
 """
 import os
+import shutil
 import sys
 from pathlib import Path
+
+_LEGACY_ITEMS = ("config.ini", "db.sqlite3", "db.sqlite3.v1.bak", "botapi", "bin")
 
 
 def isFrozen() -> bool:
@@ -31,9 +34,31 @@ def bundleDir() -> Path:
     return Path(sys._MEIPASS) if isFrozen() else Path(os.path.abspath(os.curdir))
 
 
+def _migrateLegacyData(target: Path) -> None:
+    """Move data that older builds kept next to the exe into `target` (only what is not already there)."""
+    legacy = Path(sys.executable).resolve().parent
+    if legacy == target:
+        return
+    for name in _LEGACY_ITEMS:
+        src, dst = legacy / name, target / name
+        if src.exists() and not dst.exists():
+            try:
+                shutil.move(str(src), str(dst))
+            except OSError:
+                pass  # e.g. not allowed to remove it from Program Files: the app just starts fresh
+
+
 def dataDir() -> Path:
-    """Folder for persistent, writable files (db.sqlite3)."""
-    return Path(sys.executable).resolve().parent if isFrozen() else Path(os.path.abspath(os.curdir))
+    """Folder for persistent, writable files (config.ini, db.sqlite3, bin/, botapi/)."""
+    if not isFrozen():
+        return Path(os.path.abspath(os.curdir))
+    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    target = Path(base) / "PyStore"
+    first_use = not target.exists()
+    target.mkdir(parents=True, exist_ok=True)
+    if first_use:
+        _migrateLegacyData(target)
+    return target
 
 
 def resPath(path: str) -> str:

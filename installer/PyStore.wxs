@@ -20,17 +20,15 @@
            Manufacturer="PyStore"
            Version="$(Version)"
            UpgradeCode="05B26BE0-559F-46FD-8CB1-7647EA2EDB14"
-           Scope="perUser"
+           Scope="perMachine"
            Compressed="yes">
 
     <!-- Same UpgradeCode + higher version = the old version is removed and the new one installed in one go. -->
     <MajorUpgrade DowngradeErrorMessage="A newer version of PyStore is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
-    <StandardDirectory Id="LocalAppDataFolder">
-      <Directory Id="ProgramsDir" Name="Programs">
-        <Directory Id="INSTALLFOLDER" Name="PyStore" />
-      </Directory>
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="PyStore" />
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder">
       <Directory Id="StartMenuDir" Name="PyStore" />
@@ -51,12 +49,12 @@
         <Shortcut Id="PyStoreShortcut" Name="PyStore"
                   Target="[INSTALLFOLDER]PyStore.exe" WorkingDirectory="INSTALLFOLDER" />
         <RemoveFolder Id="RemoveStartMenuDir" On="uninstall" />
-        <RegistryValue Root="HKCU" Key="Software\PyStore" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+        <RegistryValue Root="HKLM" Key="Software\PyStore" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
       </Component>
       <!-- Removes the install folder on uninstall, but only if it is empty (i.e. the user has no data in it). -->
       <Component Id="InstallFolderCleanup" Directory="INSTALLFOLDER">
         <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
-        <RegistryValue Root="HKCU" Key="Software\PyStore" Name="InstallFolder" Type="integer" Value="1" KeyPath="yes" />
+        <RegistryValue Root="HKLM" Key="Software\PyStore" Name="InstallFolder" Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </ComponentGroup>
 

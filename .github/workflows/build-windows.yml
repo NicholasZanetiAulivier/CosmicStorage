@@ -2,7 +2,8 @@ name: Build Windows release
 
 # Builds PyStore.exe with PyInstaller, zips it, and wraps the same files in an MSI (WiX).
 # The MSI never contains config.ini / db.sqlite3, so updates and uninstalls leave the user's data alone
-# (see installer/PyStore.wxs). A test step proves it by upgrading a real install.
+# (see installer/PyStore.wxs). The MSI installs per machine into C:\Program Files\PyStore; the app keeps its
+# data in %LocalAppData%\PyStore (src/core/paths.py).
 #
 # Runs on: tags like v1.2.3 (also publishes a GitHub Release), manual runs, and pull requests touching the build.
 #
@@ -128,6 +129,17 @@ jobs:
           "MSI contains $($names.Count) files"
           $bad = $names | Where-Object { $_ -match 'config\.ini|db\.sqlite3' }
           if ($bad) { throw "MSI must not contain user data files: $bad" }
+
+      - name: Check the MSI installs into Program Files
+        run: |
+          $installer = New-Object -ComObject WindowsInstaller.Installer
+          $db   = $installer.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $installer, @((Resolve-Path $env:MSI_NAME).Path, 0))
+          $view = $db.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $db, @("SELECT Directory_Parent FROM Directory WHERE Directory = 'INSTALLFOLDER'"))
+          $view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, $null) | Out-Null
+          $rec = $view.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $view, $null)
+          $parent = $rec.GetType().InvokeMember('StringData', 'GetProperty', $null, $rec, 1)
+          "INSTALLFOLDER parent: $parent"
+          if ($parent -ne 'ProgramFiles64Folder') { throw "MSI installs into '$parent', expected ProgramFiles64Folder" }
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4

@@ -36,8 +36,9 @@ for the code:
 
 * `--paths src` (src is the import root) and `--add-data "res;res"` (everything under `res/` must be bundled).
 * `--add-binary "bin/telegram-bot-api.exe;bin"` for local mode; omit it for a cloud-only build.
-* In a frozen build `res/` is read from `sys._MEIPASS`, but `config.ini`, `db.sqlite3`, `bin/` and `botapi/` live **next to the
-  executable**, because `_MEIPASS` may be a temporary folder in one-file builds.
+* In a frozen build `res/` is read from `sys._MEIPASS`, but `config.ini`, `db.sqlite3`, `bin/` and `botapi/` live in
+  **`%LocalAppData%\PyStore`** (`core/paths.py` `dataDir()`), because the app is installed under Program Files, which is not
+  writable for normal users. Data an older build left next to the exe is moved there on first start.
 * `--noconsole` builds have no stdout; the logger then installs a `NullHandler`.
 
 ## Release build (GitHub Actions)
@@ -50,11 +51,10 @@ pull requests that touch the build inputs.
 * **Local server binary**: `bin/telegram-bot-api.exe` from the repository (and any `.dll` beside it) is bundled with
   `--add-binary ...;bin`, so local mode works out of the box. The build fails if the file is missing or suspiciously small
   (for example an un-fetched Git LFS pointer; the checkout step enables LFS).
-* **User data is never packaged.** `config.ini` and `db.sqlite3` are created by the app next to the exe, are not in the MSI,
-  and are therefore left alone by upgrades and uninstalls. The workflow checks the MSI's file table and runs a real
-  install -> upgrade -> uninstall on the runner to prove it.
-* **Per-user install** into `%LocalAppData%\Programs\PyStore`, because the app writes its data next to the exe and Program Files
-  is not writable for normal users. A per-machine install would need `dataDir()` in `core/paths.py` to point at `%LocalAppData%`.
+* **User data is never packaged.** `config.ini` and `db.sqlite3` are created by the app in `%LocalAppData%\PyStore`, are not in the MSI,
+  and are therefore left alone by upgrades and uninstalls. The workflow checks the MSI's file table for them.
+* **Per-machine install** into `C:\Program Files\PyStore` (asks for admin rights). The workflow checks that the MSI's
+  `INSTALLFOLDER` sits under `ProgramFiles64Folder`.
 * **Never change `UpgradeCode`** in the `.wxs`; it is what lets a new MSI replace an older one.
 
 ## Conventions

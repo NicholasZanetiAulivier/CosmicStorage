@@ -25,7 +25,7 @@ Local Bot API mode adds API_ID / API_HASH to [TELEGRAM] (from https://my.telegra
 configparser lower-cases key names, so the saved file shows e.g. `bot_token`; lookups are case-insensitive.
 
 Location: config.ini lives in core.paths.dataDir(), next to db.sqlite3 (the project root in development, the
-folder of the .exe in a frozen build). It used to be in sys._MEIPASS, which is temporary in one-file builds.
+%LocalAppData%\PyStore in a frozen build). It used to be in sys._MEIPASS, which is temporary in one-file builds.
 Values are secrets: never log them (only log that a section/key was written).
 """
 import configparser, sys, os
@@ -34,7 +34,7 @@ from core.logger import getLogger
 
 log = getLogger("config")
 
-#dataDir(): next to the .exe when frozen (sys._MEIPASS is temporary in one-file builds)
+#dataDir(): %LocalAppData%\PyStore when frozen (the install folder under Program Files is read-only)
 CONFIG_FILE = f"{dataDir()}/config.ini"
 configuration = None    # configparser.ConfigParser, set by readOrCreateConfigFile()
 
