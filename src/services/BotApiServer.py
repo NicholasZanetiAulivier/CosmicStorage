@@ -8,6 +8,7 @@ HOW IT IS USED
   * Credentials: the server needs an api_id / api_hash from https://my.telegram.org (config.ini,
     [TELEGRAM] API_ID / API_HASH, entered on the start-up screen). If they are empty, PyStore
     silently stays in the old cloud mode (50 MB parts) -> isConfigured() is False.
+    Even with credentials saved, config.ini [TELEGRAM] LOCAL_MODE = false keeps the cloud mode.
   * ExplorerWidget.show() calls BotApiServer.start(); Application stops it on quit.
   * TelegramManager asks BotApiServer.url() for its base URL (http://127.0.0.1:<port>).
 
@@ -33,7 +34,7 @@ from pathlib import Path
 
 import requests
 
-from core.config import optionalReadConfig
+from core.config import optionalReadConfig, localModeEnabled
 from core.logger import getLogger
 from core.paths import bundleDir, dataDir
 
@@ -102,8 +103,8 @@ class BotApiServer:
 
     @classmethod
     def isConfigured(cls) -> bool:
-        """True if api_id and api_hash are saved, i.e. local mode is wanted."""
-        return bool(cls.apiId()) and bool(cls.apiHash())
+        """True if local mode is wanted: LOCAL_MODE is not switched off in config.ini AND api_id and api_hash are saved."""
+        return localModeEnabled() and bool(cls.apiId()) and bool(cls.apiHash())
 
     @classmethod
     def isRunning(cls) -> bool:

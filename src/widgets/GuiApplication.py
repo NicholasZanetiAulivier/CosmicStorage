@@ -54,6 +54,11 @@ class Application(QApplication):
                 log.info("Start-up finished, opening the explorer")
                 self.explorerWidget.show()
                 self.startUpWidget.close()
+            case Signals.GO_TO_START_UP:
+                log.info("Going back to the start-up screen")
+                self.explorerWidget.close()
+                BotApiServer.stop()     #the settings may change; the explorer starts it again (with the new settings) on Start
+                self.startUpWidget.show(skipIfSaved=False)
 
     def runApp(self):
         """Show the first screen and enter the Qt event loop; returns the exit code."""

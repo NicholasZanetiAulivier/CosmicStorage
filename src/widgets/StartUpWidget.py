@@ -3,7 +3,7 @@ from PySide6.QtWidgets import QWidget, QLineEdit, QPushButton, QLabel, QMessageB
 from PySide6.QtCore import Qt, Slot, QUrl
 from PySide6.QtGui import QDesktopServices
 from core.signals import Signals
-from core.config import optionalReadConfig, writeConfig
+from core.config import optionalReadConfig, writeConfig, readOrCreateConfigFile, localModeEnabled
 from core.logger import getLogger
 
 log = getLogger("ui")
@@ -67,7 +67,8 @@ class StartUpWidget:
         botToken, chatId, startButton, title                      (required)
         apiGroup (checkable QGroupBox), apiId, apiHash            (optional 2 GB mode)
         showHashButton, getApiButton, howToButton, apiStatus      (API helpers)
-    If both bot values are already saved in config.ini, show() skips straight to the explorer.
+    If both bot values are already saved in config.ini, show() skips straight to the explorer
+    (unless the user came back from the explorer: show(skipIfSaved=False)).
     Sends Signals.START_UP_SUCCESS to the Application when the user may proceed.
     """
 
@@ -139,10 +140,18 @@ class StartUpWidget:
         height = layout.totalHeightForWidth(WINDOW_WIDTH) if layout.hasHeightForWidth() else layout.totalSizeHint().height()
         self.page.setFixedSize(WINDOW_WIDTH, max(height, layout.totalMinimumSize().height()))
 
-    def show(self):
+    def show(self, skipIfSaved: bool = True):
+        """Show the screen. With skipIfSaved (the app start) saved credentials continue straight to the explorer;
+        coming back from the explorer passes False and also re-reads config.ini, so a hand edit
+        of e.g. LOCAL_MODE is picked up (what is typed in the fields is kept)."""
+        if not skipIfSaved:
+            readOrCreateConfigFile()
+            self.updateApiStatus()
         self.page.show()
+        self.page.raise_()
+        self.page.activateWindow()
         #Saved credentials -> skip this screen automatically
-        if len(self.chatId.text()) > 0 and len(self.botToken.text()) > 0:
+        if skipIfSaved and len(self.chatId.text()) > 0 and len(self.botToken.text()) > 0:
             log.info("Saved Telegram credentials found, skipping the start-up screen")
             self.sendSignal(Signals.START_UP_SUCCESS)
 
@@ -173,7 +182,10 @@ class StartUpWidget:
             self.setStatus("neutral", "Cloud mode: files are stored in 50 MB parts.")
             return
         apiId, apiHash = self.currentApiValues()
-        self.setStatus(*validateApiCredentials(apiId, apiHash))
+        state, message = validateApiCredentials(apiId, apiHash)
+        if state == "ok" and not localModeEnabled():
+            state, message = "warn", "Local mode is switched off (LOCAL_MODE = false in config.ini): cloud mode is used. Your API credentials are kept."
+        self.setStatus(state, message)
 
     @Slot()
     def tidyApiFields(self):

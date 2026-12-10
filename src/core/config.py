@@ -14,6 +14,10 @@ only place that writes; TelegramManager and StartUpWidget read.
 Local Bot API mode adds API_ID / API_HASH to [TELEGRAM] (from https://my.telegram.org) and an optional
 [BOTAPI] section: EXE_PATH, DOWNLOAD_URL, PORT (see services/BotApiServer.py).
 
+    LOCAL_MODE = true | false     (in [TELEGRAM]; written with the default `true` when missing)
+        Master switch for local mode. With `false` the cloud API (small parts) is used even though
+        API_ID and API_HASH are saved, so the credentials can stay in the file. Read via localModeEnabled().
+
 NOTE (old): CONFIG_FILE used to live in sys._MEIPASS when frozen; it is now in core.paths.dataDir(), unlike the database (core.paths.dataDir()).
 In one-file PyInstaller builds that folder is temporary, so settings would not survive a restart.
 Values are secrets: never log them (only log that a section/key was written).
@@ -39,6 +43,8 @@ def readOrCreateConfigFile():
     else:
         log.debug("Loaded config from %s (sections: %s)", CONFIG_FILE, configuration.sections())
     configuration.read(CONFIG_FILE)
+    if optionalReadConfig("TELEGRAM", "LOCAL_MODE") is None:
+        writeConfig("TELEGRAM", "LOCAL_MODE", "false")       #make the switch visible in config.ini
 
 def optionalReadConfig(section: str, key: str):
     """Return the stored string, or None if the section/key is missing (never raises)."""
@@ -47,6 +53,26 @@ def optionalReadConfig(section: str, key: str):
         if(key in configuration[section]):
             return configuration[section][key]
     return None
+
+_TRUE_WORDS = {"1", "true", "yes", "on"}
+_FALSE_WORDS = {"0", "false", "no", "off"}
+
+def readBool(section: str, key: str, default: bool) -> bool:
+    """Read a true/false setting (true/yes/on/1, false/no/off/0, any case). Missing or unreadable -> `default`."""
+    raw = optionalReadConfig(section, key)
+    if raw is None:
+        return default
+    word = raw.strip().lower()
+    if word in _TRUE_WORDS:
+        return True
+    if word in _FALSE_WORDS:
+        return False
+    log.warning("Setting %s.%s is not true/false, using the default (%s)", section, key, default)
+    return default
+
+def localModeEnabled() -> bool:
+    """[TELEGRAM] LOCAL_MODE (default true). False forces cloud mode even if API_ID/API_HASH are saved."""
+    return readBool("TELEGRAM", "LOCAL_MODE", True)
 
 def writeConfig(section: str, key: str, val):
     """Set section.key = str(val) and save config.ini immediately. Returns True on success."""

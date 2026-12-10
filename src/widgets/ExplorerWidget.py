@@ -21,6 +21,9 @@ UPLOAD FLOW  ("+" button or drag & drop)
     when the user closes the dialog, uploading is allowed again
 
 STATE: self.currentParent is the id of the directory being shown (DatabaseManager.ROOT_ID = '/').
+The toolbar's "Start Up" button (backButton) sends Signals.GO_TO_START_UP; Application then shows the
+start-up screen again. It is disabled while an upload runs.
+
 Folder navigation / creation / rename / download are not wired to the UI yet (the database
 layer already supports them: createDirectory, getPath, getParts, ...).
 """
@@ -29,6 +32,7 @@ from PySide6.QtCore import Qt, Slot, QRunnable, QThreadPool, QObject, QEvent, Si
 from PySide6.QtGui import QIcon, QDragEnterEvent, QDragMoveEvent, QDragLeaveEvent, QDropEvent
 from core.signals import Signals
 from core.logger import getLogger
+from core.config import localModeEnabled
 from widgets.utils import toResPath, formatSize, formatTimestamp
 from functools import partial
 from services.DatabaseService import DatabaseManager, FilePart
@@ -285,6 +289,9 @@ class ExplorerWidget:
         self.page.setWindowTitle("Files Explorer")
 
         #Toolbar widgets (objectNames defined in res/ui/explorer.ui)
+        self.backButton: QPushButton = self.page.backButton
+        self.backButton.clicked.connect(self.handleBack)
+
         self.upButton: QPushButton = self.page.upButton
         self.upButton.setIcon(QIcon(toResPath("icons/up.png")))
         self.upButton.pressed.connect(self.handleGoUp)
@@ -351,6 +358,7 @@ class ExplorerWidget:
         log.info("Queued %d item(s) for upload into %s", len(fileNames), ExplorerWidget.db.getPath(self.currentParent))
         self.uploading = True
         self.plusButton.setEnabled(False)
+        self.backButton.setEnabled(False)
         self.worker = UploadWorker(files=fileNames, parentId = self.currentParent)
         self.uploadDialog.begin(self.worker, len(fileNames))     #connects to the worker's signals and opens the dialog
         self.threadPool.start(self.worker)
@@ -363,6 +371,7 @@ class ExplorerWidget:
         """The user closed the progress dialog: uploads are allowed again."""
         self.uploading = False
         self.plusButton.setEnabled(True)
+        self.backButton.setEnabled(True)
 
     @Slot()
     def loadFileList(self):
@@ -425,6 +434,8 @@ class ExplorerWidget:
             except BotApiError as e:
                 log.error("Local Bot API server unavailable: %s", e)
                 raise
+        elif not localModeEnabled():
+            log.warning("Local mode is switched off (LOCAL_MODE = false in config.ini): using the hosted Bot API (50 MB upload / 20 MB download limit)")
         else:
             log.warning("No API ID/Hash saved: using the hosted Bot API (50 MB upload / 20 MB download limit)")
         log.info("Connecting to Telegram...")
@@ -441,7 +452,15 @@ class ExplorerWidget:
         self.page.show()
 
     def close(self):
+        self.connected = False      #no database backup on quit while this screen is away (the Bot API server may be stopped)
         self.page.setVisible(False)
+
+    @Slot()
+    def handleBack(self):
+        """'Start Up' button: back to the settings screen."""
+        if self.uploading:
+            return
+        self.sendSignal(Signals.GO_TO_START_UP)
 
     @Slot()
     def handleGoUp(self):
