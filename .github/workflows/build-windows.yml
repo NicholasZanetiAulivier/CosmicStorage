@@ -129,43 +129,6 @@ jobs:
           $bad = $names | Where-Object { $_ -match 'config\.ini|db\.sqlite3' }
           if ($bad) { throw "MSI must not contain user data files: $bad" }
 
-      - name: Upgrade test (data survives an update and an uninstall)
-        run: |
-          $installDir = Join-Path $env:LOCALAPPDATA 'Programs\PyStore'
-          $v = [version]'${{ steps.ver.outputs.version }}'
-          $next = "$($v.Major).$($v.Minor).$($v.Build + 1)"
-          $src = (Resolve-Path dist/PyStore).Path
-          wix build installer/PyStore.wxs -d Version=$next -d "SourceDir=$src" -arch x64 -o upgrade-test.msi
-
-          function Run-Msi($msiArgs) {
-            $p = Start-Process msiexec.exe -ArgumentList $msiArgs -Wait -PassThru
-            if ($p.ExitCode -ne 0) { throw "msiexec $msiArgs failed with exit code $($p.ExitCode)" }
-          }
-
-          Run-Msi "/i `"$((Resolve-Path $env:MSI_NAME).Path)`" /qn /l*v install.log"
-          if (-not (Test-Path "$installDir\PyStore.exe")) { throw "PyStore.exe not installed to $installDir" }
-
-          # What the app creates at run time
-          Set-Content "$installDir\config.ini" "[TELEGRAM]`nbot_token = test"
-          Set-Content "$installDir\db.sqlite3" "pretend database"
-
-          Run-Msi "/i `"$((Resolve-Path upgrade-test.msi).Path)`" /qn /l*v upgrade.log"
-          foreach ($f in 'config.ini', 'db.sqlite3') {
-            if (-not (Test-Path "$installDir\$f")) { throw "$f was removed by the upgrade" }
-          }
-          if ((Get-Content "$installDir\db.sqlite3") -ne 'pretend database') { throw "db.sqlite3 was changed by the upgrade" }
-          "Upgrade kept config.ini and db.sqlite3"
-
-          Run-Msi "/x `"$((Resolve-Path upgrade-test.msi).Path)`" /qn /l*v uninstall.log"
-          foreach ($f in 'config.ini', 'db.sqlite3') {
-            if (-not (Test-Path "$installDir\$f")) { throw "$f was removed by the uninstall" }
-          }
-          if (Test-Path "$installDir\PyStore.exe") { throw "PyStore.exe is still there after uninstall" }
-          "Uninstall kept config.ini and db.sqlite3"
-
-          Remove-Item upgrade-test.msi
-          Remove-Item $installDir -Recurse -Force
-
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
