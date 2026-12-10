@@ -1,4 +1,4 @@
-"""Terminal logging for PyStore.
+"""Terminal logging for CosmicStorage.
 
 Usage in any module:
 
@@ -10,7 +10,7 @@ Levels: INFO = important user-visible actions (startup, uploads, DB migrations, 
         DEBUG = chatty details (listing a folder, opening a DB connection),
         WARNING/ERROR = something was skipped or failed (use log.exception(...) inside except
         blocks to include the traceback).
-The default level is INFO; set the environment variable PYSTORE_LOG_LEVEL=DEBUG for more.
+The default level is INFO; set the environment variable COSMICSTORAGE_LOG_LEVEL=DEBUG for more.
 
 Safety: Telegram bot tokens are part of every Bot API URL
 (https://api.telegram.org/bot<TOKEN>/...), and `requests` exceptions often include that URL.
@@ -25,7 +25,7 @@ import os
 import re
 import sys
 
-ROOT_NAME = "pystore"
+ROOT_NAME = "cosmicstorage"
 _configured = False
 _TOKEN_RE = re.compile(r"bot\d+:[A-Za-z0-9_-]+")
 
@@ -39,14 +39,14 @@ class _Formatter(logging.Formatter):
 
 
 def setupLogging(level: str | None = None) -> None:
-    """Configure the 'pystore' logger once. getLogger() calls this lazily, so import order never matters."""
+    """Configure the 'cosmicstorage' logger once. getLogger() calls this lazily, so import order never matters."""
     global _configured
     if _configured:
         return
     _configured = True
 
     root = logging.getLogger(ROOT_NAME)
-    root.setLevel((level or os.environ.get("PYSTORE_LOG_LEVEL", "INFO")).upper())
+    root.setLevel((level or os.environ.get("COSMICSTORAGE_LOG_LEVEL", "INFO")).upper())
     root.propagate = False                      # don't also print through the global root logger
 
     # A windowed PyInstaller build has no console: sys.stdout is None there, so log nowhere.

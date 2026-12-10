@@ -1,11 +1,11 @@
 # Local Telegram Bot API (2 GB files)
 
-PyStore can run the official [`telegram-bot-api`](https://github.com/tdlib/telegram-bot-api) server
+CosmicStorage can run the official [`telegram-bot-api`](https://github.com/tdlib/telegram-bot-api) server
 as a hidden child process (`--local` mode). Limits go from 50 MB upload / 20 MB download to
 **2000 MB upload / unlimited download**. Parts are streamed from disk (no RAM use) and downloads
 are moved from the server's folder instead of being sent over HTTP.
 
-If no API ID/Hash is saved, PyStore uses the hosted API instead. Uploads are then split into **20 MB
+If no API ID/Hash is saved, CosmicStorage uses the hosted API instead. Uploads are then split into **20 MB
 parts** (Telegram would accept 50 MB uploads, but hosted downloads are capped at 20 MB, so bigger parts
 could not be fetched back).
 
@@ -22,14 +22,14 @@ could not be fetched back).
    `[BOTAPI] DOWNLOAD_URL` in config.ini at a zip/exe you host or trust (it is downloaded once into `bin/`).
    This repository does not include a build workflow or a binary.
 2. Put it at `bin/telegram-bot-api.exe` in the project root (or leave it on your `PATH`, or set
-   `[BOTAPI] EXE_PATH`). PyStore looks in this order: `EXE_PATH`, `<bundle>/bin/`, `<project or exe folder>/bin/`,
+   `[BOTAPI] EXE_PATH`). CosmicStorage looks in this order: `EXE_PATH`, `<bundle>/bin/`, `<project or exe folder>/bin/`,
    `PATH`, then `DOWNLOAD_URL`.
 3. `pip install -r requirements.txt` (PySide6 and requests; Python 3.10+).
 
 ## Building the PyInstaller exe
 
 ```
-pyinstaller --noconsole --name PyStore --paths src ^
+pyinstaller --noconsole --name CosmicStorage --paths src ^
   --add-data "res;res" ^
   --add-binary "bin/telegram-bot-api.exe;bin" ^
   src/__main__.py
@@ -66,7 +66,7 @@ download_url = https://example.com/telegram-bot-api.zip
 port = 8081         ; default: a random free port on 127.0.0.1 (the server only binds 127.0.0.1)
 ```
 
-Server log: `botapi/server.log`. Terminal logging topic: `botapi` (`PYSTORE_LOG_LEVEL=DEBUG` for more).
+Server log: `botapi/server.log`. Terminal logging topic: `botapi` (`COSMICSTORAGE_LOG_LEVEL=DEBUG` for more).
 
 ## Manual test checklist (1-3 verified)
 

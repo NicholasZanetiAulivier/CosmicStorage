@@ -1,9 +1,9 @@
 name: Build Windows release
 
-# Builds PyStore.exe with PyInstaller, zips it, and wraps the same files in an MSI (WiX).
+# Builds CosmicStorage.exe with PyInstaller, zips it, and wraps the same files in an MSI (WiX).
 # The MSI never contains config.ini / db.sqlite3, so updates and uninstalls leave the user's data alone
-# (see installer/PyStore.wxs). The MSI installs per machine into C:\Program Files\PyStore; the app keeps its
-# data in %LocalAppData%\PyStore (src/core/paths.py).
+# (see installer/CosmicStorage.wxs). The MSI installs per machine into C:\Program Files\CosmicStorage; the app keeps its
+# data in %LocalAppData%\CosmicStorage (src/core/paths.py).
 #
 # Runs on: tags like v1.2.3 (also publishes a GitHub Release), manual runs, and pull requests touching the build.
 #
@@ -72,13 +72,13 @@ jobs:
           New-Item -ItemType Directory -Force build | Out-Null
           python -c "from PIL import Image; Image.open('res/icon.png').convert('RGBA').save('build/icon.ico', sizes=[(256,256),(128,128),(64,64),(48,48),(32,32),(16,16)])"
 
-      - name: Build PyStore.exe with PyInstaller
+      - name: Build CosmicStorage.exe with PyInstaller
         run: |
           if (-not (Test-Path bin/telegram-bot-api.exe)) { throw "bin/telegram-bot-api.exe is missing from the repository" }
           $size = (Get-Item bin/telegram-bot-api.exe).Length
           if ($size -lt 1MB) { throw "bin/telegram-bot-api.exe is only $size bytes (a Git LFS pointer, or a broken file?)" }
 
-          $pyArgs = @('--noconfirm', '--noconsole', '--name', 'PyStore', '--paths', 'src',
+          $pyArgs = @('--noconfirm', '--noconsole', '--name', 'CosmicStorage', '--paths', 'src',
                       '--icon', 'build/icon.ico', '--add-data', 'res;res')
           # The server and any DLLs beside it go to <bundle>/bin, where BotApiServer.findExecutable() looks
           foreach ($f in Get-ChildItem bin -File | Where-Object { $_.Name -eq 'telegram-bot-api.exe' -or $_.Extension -eq '.dll' }) {
@@ -86,18 +86,18 @@ jobs:
             "Bundling bin/$($f.Name)"
           }
           pyinstaller @pyArgs src/__main__.py
-          if (-not (Test-Path dist/PyStore/PyStore.exe)) { throw "PyStore.exe was not produced" }
-          if (-not (Get-ChildItem dist/PyStore -Recurse -Filter telegram-bot-api.exe)) { throw "telegram-bot-api.exe is not in the build output" }
+          if (-not (Test-Path dist/CosmicStorage/CosmicStorage.exe)) { throw "CosmicStorage.exe was not produced" }
+          if (-not (Get-ChildItem dist/CosmicStorage -Recurse -Filter telegram-bot-api.exe)) { throw "telegram-bot-api.exe is not in the build output" }
 
       - name: Make sure no user data got into the build
         run: |
-          $bad = Get-ChildItem dist/PyStore -Recurse -Include config.ini, db.sqlite3 -ErrorAction SilentlyContinue
+          $bad = Get-ChildItem dist/CosmicStorage -Recurse -Include config.ini, db.sqlite3 -ErrorAction SilentlyContinue
           if ($bad) { $bad | ForEach-Object { Write-Error "Must not be shipped: $($_.FullName)" }; exit 1 }
 
       - name: Zip the PyInstaller output
         run: |
-          $zip = "PyStore-${{ steps.ver.outputs.version }}-win64.zip"
-          Compress-Archive -Path dist/PyStore -DestinationPath $zip
+          $zip = "CosmicStorage-${{ steps.ver.outputs.version }}-win64.zip"
+          Compress-Archive -Path dist/CosmicStorage -DestinationPath $zip
           "ZIP_NAME=$zip" >> $env:GITHUB_ENV
 
       - name: Install WiX
@@ -105,10 +105,10 @@ jobs:
 
       - name: Build the MSI
         run: |
-          $msi = "PyStore-${{ steps.ver.outputs.version }}-win64.msi"
-          $src = (Resolve-Path dist/PyStore).Path          # absolute, backslashes: no doubt about what it is relative to
+          $msi = "CosmicStorage-${{ steps.ver.outputs.version }}-win64.msi"
+          $src = (Resolve-Path dist/CosmicStorage).Path          # absolute, backslashes: no doubt about what it is relative to
           wix --version
-          wix build installer/PyStore.wxs `
+          wix build installer/CosmicStorage.wxs `
             -d Version=${{ steps.ver.outputs.version }} `
             -d "SourceDir=$src" `
             -arch x64 `
@@ -144,7 +144,7 @@ jobs:
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: PyStore-${{ steps.ver.outputs.version }}-windows
+          name: CosmicStorage-${{ steps.ver.outputs.version }}-windows
           path: |
             ${{ env.ZIP_NAME }}
             ${{ env.MSI_NAME }}

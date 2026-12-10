@@ -95,7 +95,7 @@ header's default `sectionPressed`/`sectionEntered` handlers are disconnected bec
   would be swallowed.
 * **Rows inside the table: move.** Qt's built-in item drag is switched off (`NoDragDrop`) because a "move" would clear the source
   cells. `viewportEvent` (installed through `CallbackFilter`) tracks the mouse, starts a `QDrag` carrying the selected node ids as
-  JSON in the custom mime type `application/x-pystore-nodes` (`RowDragMime`), highlights the folder row under the cursor, and on
+  JSON in the custom mime type `application/x-cosmicstorage-nodes` (`RowDragMime`), highlights the folder row under the cursor, and on
   drop calls `moveInto` which uses `DatabaseManager.moveNodes`. Dropping anywhere except on a folder row does nothing. After a
   move or copy, one message summarises renames and blocked items.
 

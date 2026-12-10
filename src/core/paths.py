@@ -1,9 +1,9 @@
-"""Where things live, before and after PyInstaller.
+r"""Where things live, before and after PyInstaller.
 
 * bundleDir(): read-only assets shipped with the app (res/). Frozen builds unpack them
   into sys._MEIPASS; during development they sit in the working directory.
 * dataDir(): files the app writes and must keep between runs (config.ini, the database, bin/, botapi/).
-  Frozen builds use %LocalAppData%\\PyStore, because the app is installed under C:\\Program Files, which
+  Frozen builds use %LocalAppData%\\CosmicStorage, because the app is installed under C:\\Program Files, which
   a normal user cannot write to. Data that an older build left next to the exe is moved there once.
 
 Rules for future code:
@@ -53,8 +53,15 @@ def dataDir() -> Path:
     if not isFrozen():
         return Path(os.path.abspath(os.curdir))
     base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-    target = Path(base) / "PyStore"
+    target = Path(base) / "CosmicStorage"
     first_use = not target.exists()
+    if first_use:
+        previous = Path(base) / "PyStore"     #folder used before the project was named CosmicStorage
+        if previous.is_dir():
+            try:
+                previous.rename(target)
+            except OSError:
+                pass
     target.mkdir(parents=True, exist_ok=True)
     if first_use:
         _migrateLegacyData(target)

@@ -18,7 +18,7 @@ python src                                    # from the project root
 * You need a Telegram bot token (from @BotFather) and the id of a chat the bot can post into. For local mode you also need
   API ID/Hash, the `telegram-bot-api` binary and the one-time `/logOut`. See [LOCAL_BOT_API.md](LOCAL_BOT_API.md).
   Cloud mode needs only the token and chat id, so use it for most development.
-* `PYSTORE_LOG_LEVEL=DEBUG` for chatty logs. In a normal dev run logs go to the terminal.
+* `COSMICSTORAGE_LOG_LEVEL=DEBUG` for chatty logs. In a normal dev run logs go to the terminal.
 * There is **no automated test suite** in the repository. Testing is manual; a checklist for the upload/server path is at the
   end of [LOCAL_BOT_API.md](LOCAL_BOT_API.md). Note that point 4 there (download verification) is marked as not yet verified.
 
@@ -37,23 +37,23 @@ for the code:
 * `--paths src` (src is the import root) and `--add-data "res;res"` (everything under `res/` must be bundled).
 * `--add-binary "bin/telegram-bot-api.exe;bin"` for local mode; omit it for a cloud-only build.
 * In a frozen build `res/` is read from `sys._MEIPASS`, but `config.ini`, `db.sqlite3`, `bin/` and `botapi/` live in
-  **`%LocalAppData%\PyStore`** (`core/paths.py` `dataDir()`), because the app is installed under Program Files, which is not
+  **`%LocalAppData%\CosmicStorage`** (`core/paths.py` `dataDir()`), because the app is installed under Program Files, which is not
   writable for normal users. Data an older build left next to the exe is moved there on first start.
 * `--noconsole` builds have no stdout; the logger then installs a `NullHandler`.
 
 ## Release build (GitHub Actions)
 
-`.github/workflows/build-windows.yml` builds on `windows-latest`: PyInstaller (`PyStore.exe`, one-folder build) -> zip -> MSI
-(WiX, `installer/PyStore.wxs`). It runs on `v*` tags (and attaches the zip and MSI to a GitHub Release), on manual runs, and on
+`.github/workflows/build-windows.yml` builds on `windows-latest`: PyInstaller (`CosmicStorage.exe`, one-folder build) -> zip -> MSI
+(WiX, `installer/CosmicStorage.wxs`). It runs on `v*` tags (and attaches the zip and MSI to a GitHub Release), on manual runs, and on
 pull requests that touch the build inputs.
 
 * **Version** comes from the tag (`v1.2.3` -> `1.2.3`), the manual input, or `0.0.<run number>`.
 * **Local server binary**: `bin/telegram-bot-api.exe` from the repository (and any `.dll` beside it) is bundled with
   `--add-binary ...;bin`, so local mode works out of the box. The build fails if the file is missing or suspiciously small
   (for example an un-fetched Git LFS pointer; the checkout step enables LFS).
-* **User data is never packaged.** `config.ini` and `db.sqlite3` are created by the app in `%LocalAppData%\PyStore`, are not in the MSI,
+* **User data is never packaged.** `config.ini` and `db.sqlite3` are created by the app in `%LocalAppData%\CosmicStorage`, are not in the MSI,
   and are therefore left alone by upgrades and uninstalls. The workflow checks the MSI's file table for them.
-* **Per-machine install** into `C:\Program Files\PyStore` (asks for admin rights). The workflow checks that the MSI's
+* **Per-machine install** into `C:\Program Files\CosmicStorage` (asks for admin rights). The workflow checks that the MSI's
   `INSTALLFOLDER` sits under `ProgramFiles64Folder`.
 * **Never change `UpgradeCode`** in the `.wxs`; it is what lets a new MSI replace an older one.
 

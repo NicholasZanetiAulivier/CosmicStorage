@@ -1,4 +1,4 @@
-# PyStore developer documentation
+# CosmicStorage developer documentation
 
 > **AI-generated documentation.** The files in this folder (except `LOCAL_BOT_API.md`, see below) were written by
 > **Claude, an AI assistant made by Anthropic**, on 2026-12-10, by reading the source code in this repository.
@@ -6,7 +6,7 @@
 > (the app needs a real Telegram bot, so behaviour was inferred from the code and its docstrings).
 > **The source code is the final authority.** If a document and the code disagree, trust the code and please fix the document.
 
-PyStore is a desktop app (Python 3.10+, PySide6) that uses a **Telegram chat as cloud storage**. Files are split into
+CosmicStorage is a desktop app (Python 3.10+, PySide6) that uses a **Telegram chat as cloud storage**. Files are split into
 parts, each part is sent to the chat with a bot, and a local SQLite file (`db.sqlite3`) remembers which Telegram
 messages make up which file, arranged as a folder tree like Windows Explorer.
 

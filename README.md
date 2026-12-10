@@ -1,4 +1,4 @@
-# PyStore
+# CosmicStorage
 
 A desktop app (Python + PySide6) that uses **Telegram as cloud storage**. Files are split into parts,
 sent to a Telegram chat through a bot, and indexed in a local SQLite database (`db.sqlite3`) that
@@ -81,9 +81,9 @@ python src
 
 On first start enter the bot token and chat id (and optionally API ID/Hash). They are saved to
 `config.ini` and the start-up screen is skipped on later runs; the **Start Up** button in the explorer
-brings it back. For more terminal output set `PYSTORE_LOG_LEVEL=DEBUG`.
+brings it back. For more terminal output set `COSMICSTORAGE_LOG_LEVEL=DEBUG`.
 
-`config.ini` and `db.sqlite3` are created in the project root (in `%LocalAppData%\PyStore` in an installed app).
+`config.ini` and `db.sqlite3` are created in the project root (in `%LocalAppData%\CosmicStorage` in an installed app).
 **`db.sqlite3` is the only index of what is stored on Telegram. Keep it safe.** A copy is uploaded to
 the chat whenever the app is closed normally.
 
@@ -121,7 +121,7 @@ docs/LOCAL_BOT_API.md      local server setup, building, config reference, test 
 ```
 python -m pip install -r requirements.txt
 python -m pip install pyinstaller
-pyinstaller --noconsole --name PyStore --paths src ^
+pyinstaller --noconsole --name CosmicStorage --paths src ^
   --add-data "res;res" ^
   --add-binary "bin/telegram-bot-api.exe;bin" ^
   src/__main__.py

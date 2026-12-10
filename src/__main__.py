@@ -1,4 +1,4 @@
-"""PyStore: stores files on Telegram (via the Bot API) with a local SQLite index.
+"""CosmicStorage: stores files on Telegram (via the Bot API) with a local SQLite index.
 
 HOW IT WORKS
   Upload:   a file is read in parts (up to ~2 GB with the local Bot API server, 20 MB with the hosted API); each part is sent to a Telegram
@@ -13,7 +13,7 @@ HOW IT WORKS
 
 RUN:  from the project root (the folder containing src/ and res/):   python src
       (the working directory must be the project root, see core/paths.py; needs Python 3.10+)
-      More terminal output: set environment variable PYSTORE_LOG_LEVEL=DEBUG
+      More terminal output: set environment variable COSMICSTORAGE_LOG_LEVEL=DEBUG
 
 PROJECT MAP  (src/ is the import root, so modules import as `core.x`, `widgets.x`, `services.x`)
   __main__.py                  entry point (this file)
@@ -54,7 +54,7 @@ def appInit():
 
 def main():
     appInit()
-    log.info("PyStore starting (%s build, data folder: %s)", "frozen" if isFrozen() else "development", dataDir())
+    log.info("CosmicStorage starting (%s build, data folder: %s)", "frozen" if isFrozen() else "development", dataDir())
     #Imported here, not at the top: importing the GUI modules opens the database (ExplorerWidget has
     #class-level DatabaseManager()/TelegramManager() objects), and the "starting" line above should be
     #printed before that.
@@ -62,7 +62,7 @@ def main():
     #Start App
     app = Application()
     returnCode = app.runApp()
-    log.info("PyStore exited with code %s", returnCode)
+    log.info("CosmicStorage exited with code %s", returnCode)
     sys.exit(returnCode)
 
 

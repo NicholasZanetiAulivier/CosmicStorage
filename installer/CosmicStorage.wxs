@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  CosmicStorage MSI (WiX v4/v5 schema). Built by .github/workflows/build-windows.yml:
+    wix build installer/CosmicStorage.wxs -d Version=1.2.3 -d SourceDir=dist\CosmicStorage -o CosmicStorage.msi
+
+  KEEPING USER DATA ON UPDATE / UNINSTALL
+    config.ini and db.sqlite3 are created by the app at run time in %LocalAppData%\CosmicStorage (core/paths.py
+    dataDir()), outside the install folder. They are deliberately NOT part of this package: Windows Installer
+    only removes files it installed, so an upgrade (MajorUpgrade below) replaces the program files and leaves
+    these alone, and uninstall does too. The <Exclude> lines below make sure a stray copy in the build folder
+    can never be shipped. The install folder is only deleted if it ends up empty.
+
+  PER-MACHINE INSTALL
+    The package installs for all users into C:\Program Files\CosmicStorage (it asks for admin rights). Program
+    Files is read-only for normal users, which is why the app keeps its data in %LocalAppData%\CosmicStorage.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="CosmicStorage"
+           Manufacturer="CosmicStorage"
+           Version="$(Version)"
+           UpgradeCode="05B26BE0-559F-46FD-8CB1-7647EA2EDB14"
+           Scope="perMachine"
+           Compressed="yes">
+
+    <!-- Same UpgradeCode + higher version = the old version is removed and the new one installed in one go. -->
+    <MajorUpgrade DowngradeErrorMessage="A newer version of CosmicStorage is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="CosmicStorage" />
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="StartMenuDir" Name="CosmicStorage" />
+    </StandardDirectory>
+
+    <!-- Everything PyInstaller produced (exe + _internal\...), harvested automatically. -->
+    <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
+      <Files Include="$(SourceDir)\**">
+        <Exclude Files="$(SourceDir)\config.ini" />
+        <Exclude Files="$(SourceDir)\db.sqlite3" />
+        <Exclude Files="$(SourceDir)\db.sqlite3.v1.bak" />
+        <Exclude Files="$(SourceDir)\botapi\**" />
+      </Files>
+    </ComponentGroup>
+
+    <ComponentGroup Id="Shortcuts">
+      <Component Id="StartMenuShortcut" Directory="StartMenuDir">
+        <Shortcut Id="CosmicStorageShortcut" Name="CosmicStorage"
+                  Target="[INSTALLFOLDER]CosmicStorage.exe" WorkingDirectory="INSTALLFOLDER" />
+        <RemoveFolder Id="RemoveStartMenuDir" On="uninstall" />
+        <RegistryValue Root="HKLM" Key="Software\CosmicStorage" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <!-- Removes the install folder on uninstall, but only if it is empty (i.e. the user has no data in it). -->
+      <Component Id="InstallFolderCleanup" Directory="INSTALLFOLDER">
+        <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
+        <RegistryValue Root="HKLM" Key="Software\CosmicStorage" Name="InstallFolder" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="Main" Title="CosmicStorage" Level="1">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentGroupRef Id="Shortcuts" />
+    </Feature>
+  </Package>
+</Wix>

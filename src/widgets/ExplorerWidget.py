@@ -187,7 +187,7 @@ def sortRows(rows: list[dict], column: int, descending: bool, foldersFirst: bool
     return order([r for r in rows if r["is_directory"]]) + order([r for r in rows if not r["is_directory"]])
 
 
-RowDragMime = "application/x-pystore-nodes"     #JSON list of node ids being dragged inside the explorer table
+RowDragMime = "application/x-cosmicstorage-nodes"     #JSON list of node ids being dragged inside the explorer table
 
 
 class UploadCancelled(Exception):
@@ -493,7 +493,7 @@ class ExplorerWidget:
         self.sendSignal = sendSignal    #callback: Application.signal
 
         self.page: QWidget = explorerPage
-        self.page.setWindowTitle("Files Explorer")
+        self.page.setWindowTitle("CosmicStorage - Files Explorer")
 
         #Toolbar widgets (objectNames defined in res/ui/explorer.ui)
         self.backButton: QPushButton = self.page.backButton
@@ -773,7 +773,7 @@ class ExplorerWidget:
         else:
             log.warning("Local mode is on but no API ID/Hash is saved: using the hosted Bot API, 20 MB parts")
         mode = "Local mode: parts up to 2 GB" if BotApiServer.isConfigured() else "Cloud mode: 20 MB parts"
-        self.page.setWindowTitle(f"Files Explorer - {mode}")
+        self.page.setWindowTitle(f"CosmicStorage - Files Explorer - {mode}")
         log.info("Connecting to Telegram...")
         attempts = 100
         while not ExplorerWidget.tg.getAuth():
@@ -1112,7 +1112,7 @@ class ExplorerWidget:
         tree.resizeColumnToContents(0)
 
         question = QLabel(f"Are you sure you want to delete {files} file(s) and {folders} folder(s)?")
-        note = QLabel("This cannot be undone. They are removed from PyStore only: "
+        note = QLabel("This cannot be undone. They are removed from CosmicStorage only: "
                       "the uploaded data stays in the Telegram chat.")
         note.setWordWrap(True)
         buttons = QDialogButtonBox()

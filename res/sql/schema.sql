@@ -1,4 +1,4 @@
--- PyStore schema, version 2.
+-- CosmicStorage schema, version 2.
 -- Applied by DatabaseManager (src/services/DatabaseService.py); safe to run repeatedly.
 -- The version number itself is stored in PRAGMA user_version by the application.
 --

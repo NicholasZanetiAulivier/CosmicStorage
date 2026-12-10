@@ -18,10 +18,10 @@ GUIDE_HTML = f"""
 <p><b>1.</b> Open <a href="{TELEGRAM_APPS_URL}">my.telegram.org</a> and log in with your phone number
 (Telegram sends the login code to your Telegram app, not by SMS).</p>
 <p><b>2.</b> Choose <b>API development tools</b>.</p>
-<p><b>3.</b> Fill in <i>App title</i> and <i>Short name</i> (anything, e.g. "PyStore") and press
+<p><b>3.</b> Fill in <i>App title</i> and <i>Short name</i> (anything, e.g. "CosmicStorage") and press
 <b>Create application</b>. The other fields can stay empty. If the page only says "ERROR", wait a minute,
 turn off any VPN and try again.</p>
-<p><b>4.</b> Copy <b>App api_id</b> (a number) and <b>App api_hash</b> (32 characters) into PyStore.
+<p><b>4.</b> Copy <b>App api_id</b> (a number) and <b>App api_hash</b> (32 characters) into CosmicStorage.
 Keep the hash private, like a password.</p>
 <p><b>5.</b> One-time step for your bot: log it out of Telegram's hosted API by opening<br>
 <code>https://api.telegram.org/bot&lt;YOUR_TOKEN&gt;/logOut</code><br>
@@ -84,7 +84,7 @@ class StartUpWidget:
         self.sendSignal = sendSignal    #callback: Application.signal
 
         self.page: QWidget = loginPage
-        self.page.setWindowTitle("Start Up")
+        self.page.setWindowTitle("CosmicStorage - Start Up")
 
         self.chatId : QLineEdit = self.page.chatId
         self.botToken : QLineEdit = self.page.botToken

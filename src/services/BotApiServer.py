@@ -6,7 +6,7 @@ The official server (https://github.com/tdlib/telegram-bot-api) started with --l
 
 HOW IT IS USED
   * Credentials: the server needs an api_id / api_hash from https://my.telegram.org (config.ini,
-    [TELEGRAM] API_ID / API_HASH, entered on the start-up screen). If they are empty, PyStore
+    [TELEGRAM] API_ID / API_HASH, entered on the start-up screen). If they are empty, CosmicStorage
     silently stays in the cloud mode (20 MB parts) -> isConfigured() is False.
     Even with credentials saved, config.ini [TELEGRAM] LOCAL_MODE = false keeps the cloud mode.
   * ExplorerWidget.show() calls BotApiServer.start(); Application stops it on quit.
@@ -48,7 +48,7 @@ class BotApiError(RuntimeError):
 
 
 def _loadWindowsKillOnClose(proc: subprocess.Popen):
-    """Windows only: put the child in a job object that kills it when PyStore dies (even on a crash)."""
+    """Windows only: put the child in a job object that kills it when CosmicStorage dies (even on a crash)."""
     try:
         import ctypes
         from ctypes import wintypes

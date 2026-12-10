@@ -63,7 +63,7 @@ Rules the code follows (stated in `__main__.py`'s docstring):
 2. `GuiApplication` is imported **inside** `main()` on purpose. Importing it imports `widgets/__init__.py`
    (which loads the config again) and `ExplorerWidget`, which has **class-level** `db = DatabaseManager()` and
    `tg = TelegramManager()`. So the database is opened (and created or migrated) at import time, after the
-   "PyStore starting" log line.
+   "CosmicStorage starting" log line.
 3. `Application()` loads `startUp.ui` and `explorer.ui`, creates both widget wrappers, sets the window icon and
    connects two `aboutToQuit` hooks (order matters, see below).
 4. `runApp()` calls `StartUpWidget.show()`. If a bot token and chat id are saved, it emits
@@ -97,7 +97,7 @@ stateDiagram-v2
 
 The backup must come first because in local mode it goes through the server. Extra safety nets: `BotApiServer.start()`
 registers `atexit(stop)`, and on Windows the child is put into a job object with kill-on-close so it dies even if
-PyStore crashes.
+CosmicStorage crashes.
 
 ## Threading model
 
@@ -143,8 +143,8 @@ Otherwise the hosted API is used. The start-up checkbox *is* the `LOCAL_MODE` sw
 
 ## Logging
 
-`core.logger.getLogger("topic")` returns a child of the `pystore` logger. Topics in use: `app`, `config`, `db`,
-`telegram`, `botapi`, `upload`, `download`, `explorer`, `ui`. Default level INFO; set `PYSTORE_LOG_LEVEL=DEBUG` for more.
+`core.logger.getLogger("topic")` returns a child of the `cosmicstorage` logger. Topics in use: `app`, `config`, `db`,
+`telegram`, `botapi`, `upload`, `download`, `explorer`, `ui`. Default level INFO; set `COSMICSTORAGE_LOG_LEVEL=DEBUG` for more.
 The formatter replaces anything that looks like `bot<digits>:<token>` with `bot<redacted>`. In a windowed
 PyInstaller build there is no console, so logging goes to a `NullHandler` (nothing is written to disk by the logger;
 the local server writes its own `botapi/server.log`). Use `%`-style arguments, `log.exception()` inside `except`,

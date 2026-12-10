@@ -112,7 +112,7 @@ QPushButton#startButton:pressed { background: #188ac4; }</string>
    <item>
     <widget class="QLabel" name="subtitle">
      <property name="text">
-      <string>PyStore keeps your files in a Telegram chat of your own.</string>
+      <string>CosmicStorage keeps your files in a Telegram chat of your own.</string>
      </property>
      <property name="alignment">
       <set>Qt::AlignmentFlag::AlignCenter</set>
