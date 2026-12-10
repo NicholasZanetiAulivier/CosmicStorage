@@ -6,9 +6,8 @@ name: Build Windows release
 #
 # Runs on: tags like v1.2.3 (also publishes a GitHub Release), manual runs, and pull requests touching the build.
 #
-# Optional repository VARIABLE  BOTAPI_URL : URL of a zip (or the .exe itself) containing telegram-bot-api.exe.
-#   When set, it is bundled so local mode (2 GB parts) works out of the box. When unset, the build is cloud-mode
-#   only unless the user adds the binary themselves (see docs/LOCAL_BOT_API.md). The repo ships no binary.
+# The local Bot API server is taken from the repository: bin/telegram-bot-api.exe (plus any DLLs next to it) is bundled
+# into the app, so local mode (2 GB parts) works out of the box. The build fails if it is missing.
 
 on:
   push:
@@ -39,6 +38,8 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@v4
+        with:
+          lfs: true      # in case bin/telegram-bot-api.exe is stored with Git LFS (harmless otherwise)
 
       - uses: actions/setup-python@v5
         with:
@@ -70,38 +71,22 @@ jobs:
           New-Item -ItemType Directory -Force build | Out-Null
           python -c "from PIL import Image; Image.open('res/icon.png').convert('RGBA').save('build/icon.ico', sizes=[(256,256),(128,128),(64,64),(48,48),(32,32),(16,16)])"
 
-      - name: Fetch the local Bot API server (optional)
-        if: ${{ vars.BOTAPI_URL != '' }}
-        env:
-          BOTAPI_URL: ${{ vars.BOTAPI_URL }}
-        run: |
-          New-Item -ItemType Directory -Force bin | Out-Null
-          Invoke-WebRequest -Uri $env:BOTAPI_URL -OutFile bin/download.tmp
-          $magic = [IO.File]::ReadAllBytes((Resolve-Path bin/download.tmp))[0..1]
-          if ($magic[0] -eq 0x50 -and $magic[1] -eq 0x4B) {          # "PK": a zip archive
-            Expand-Archive bin/download.tmp -DestinationPath bin/extract -Force
-            $exe = Get-ChildItem bin/extract -Recurse -Filter telegram-bot-api.exe | Select-Object -First 1
-            if (-not $exe) { throw "telegram-bot-api.exe not found in the downloaded archive" }
-            Copy-Item $exe.FullName bin/telegram-bot-api.exe
-            Get-ChildItem $exe.DirectoryName -Filter *.dll | Copy-Item -Destination bin   # DLLs shipped next to it
-          } else {
-            Copy-Item bin/download.tmp bin/telegram-bot-api.exe                       # the URL points at the exe itself
-          }
-          Remove-Item bin/download.tmp, bin/extract -Recurse -Force -ErrorAction SilentlyContinue
-          Get-ChildItem bin
-
       - name: Build PyStore.exe with PyInstaller
         run: |
+          if (-not (Test-Path bin/telegram-bot-api.exe)) { throw "bin/telegram-bot-api.exe is missing from the repository" }
+          $size = (Get-Item bin/telegram-bot-api.exe).Length
+          if ($size -lt 1MB) { throw "bin/telegram-bot-api.exe is only $size bytes (a Git LFS pointer, or a broken file?)" }
+
           $pyArgs = @('--noconfirm', '--noconsole', '--name', 'PyStore', '--paths', 'src',
                       '--icon', 'build/icon.ico', '--add-data', 'res;res')
-          if (Test-Path bin/telegram-bot-api.exe) {
-            $pyArgs += @('--add-binary', 'bin/telegram-bot-api.exe;bin')
-            "Bundling the local Bot API server"
-          } else {
-            "No telegram-bot-api.exe: building a cloud-mode-only package"
+          # The server and any DLLs beside it go to <bundle>/bin, where BotApiServer.findExecutable() looks
+          foreach ($f in Get-ChildItem bin -File | Where-Object { $_.Name -eq 'telegram-bot-api.exe' -or $_.Extension -eq '.dll' }) {
+            $pyArgs += @('--add-binary', "bin/$($f.Name);bin")
+            "Bundling bin/$($f.Name)"
           }
           pyinstaller @pyArgs src/__main__.py
           if (-not (Test-Path dist/PyStore/PyStore.exe)) { throw "PyStore.exe was not produced" }
+          if (-not (Get-ChildItem dist/PyStore -Recurse -Filter telegram-bot-api.exe)) { throw "telegram-bot-api.exe is not in the build output" }
 
       - name: Make sure no user data got into the build
         run: |

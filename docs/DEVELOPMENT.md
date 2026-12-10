@@ -47,8 +47,9 @@ for the code:
 pull requests that touch the build inputs.
 
 * **Version** comes from the tag (`v1.2.3` -> `1.2.3`), the manual input, or `0.0.<run number>`.
-* **Local server binary**: set the repository variable `BOTAPI_URL` (zip or exe containing `telegram-bot-api.exe`) to bundle it;
-  otherwise the package is cloud-mode only.
+* **Local server binary**: `bin/telegram-bot-api.exe` from the repository (and any `.dll` beside it) is bundled with
+  `--add-binary ...;bin`, so local mode works out of the box. The build fails if the file is missing or suspiciously small
+  (for example an un-fetched Git LFS pointer; the checkout step enables LFS).
 * **User data is never packaged.** `config.ini` and `db.sqlite3` are created by the app next to the exe, are not in the MSI,
   and are therefore left alone by upgrades and uninstalls. The workflow checks the MSI's file table and runs a real
   install -> upgrade -> uninstall on the runner to prove it.
