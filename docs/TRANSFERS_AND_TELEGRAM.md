@@ -69,6 +69,10 @@ Key points:
   so memory use stays small. Telegram's reply provides `file_id`, `file_unique_id` and `message_id`, saved in a
   `FilePart`. A `None` reply (HTTP error) raises `RuntimeError("Telegram rejected part ...")`.
   Empty (0-byte) files get zero parts and are registered anyway with a warning.
+* **Part retries.** Each part is sent through `retryPart` (`widgets/utils.py`): if the send raises or Telegram
+  answers with an error, the part is sent again, up to `PART_RETRIES` (5) times, waiting 2, 4, 8, 16 and 30 s
+  between attempts (see "Retrying a part" below). Only when the retries are used up does the file fail, so one bad
+  part out of 100 no longer throws the others away.
 * **Checksum.** `_HashingReader` feeds a SHA-256 with the bytes as they are read into the request, so the file is not
   read twice. If fewer bytes could be read than the file had at the start, it fails with
   `"the file changed while it was being uploaded"`.
@@ -108,7 +112,9 @@ double-clicking a folder opens it, it does not download). `ExplorerWidget.downlo
      `"the database is missing parts of this file"`.
    * In cloud mode, refuse files with any part over 20 MB (`"switch on local mode to download it"`).
    * Create `<random>.part` in the target folder, append each part in order via `TelegramManager.downloadPart`, check
-     each returned byte count equals the stored part size.
+     each returned byte count equals the stored part size. A part that fails (network or Telegram error, incomplete
+     data) is fetched again up to `PART_RETRIES` times (see "Retrying a part" below); a wrong key (`CryptoError`)
+     is not retried.
    * Read the joined file back and compare its SHA-256 with `nodes.sha256` (the dialog shows "Verifying checksum").
      A difference fails the file with `"checksum mismatch: the downloaded data is corrupted"`.
    * Only then rename to the final name (`freePath` adds ` (2)`...; **nothing on disk is overwritten**). The temp file
@@ -120,6 +126,28 @@ double-clicking a folder opens it, it does not download). `ExplorerWidget.downlo
 5. **Clean temp files** (local mode only; button in the download dialog): `BotApiServer.cleanTempFiles()` deletes the
    server's cached downloads under `botapi/<bot>/documents|photos|...` and `botapi/tmp`, never its database or binlog.
    Parts of finished downloads are *moved* out of the cache, so what remains is mostly the debris of failed or cancelled runs.
+
+### Retrying a part
+
+`retryPart(action, what, log, cancel, cancelledError, retries=PART_RETRIES, giveUpOn=())` in `widgets/utils.py` is
+used by both `UploadWorker._uploadOne` and `DownloadWorker._downloadOne`, one call per part.
+
+* Up to **5 retries** (6 attempts) with a growing pause: 2, 4, 8, 16, 30 s (about a minute in total). Every retry is
+  logged as a warning (`<file>: part n/m failed (<reason>); retry k/5 in s s`). The reason goes through
+  `describeError`, which masks the bot token. After the last retry the original exception propagates and the file
+  fails as before (it lands on the failed list and can be retried by hand).
+* **Cancel is respected.** An exception while `cancel` is set is never retried, and the pause between attempts is
+  a `cancel.wait()`, so cancelling does not have to wait it out.
+* **The action must be safe to repeat.** Upload: `_HashingReader.mark()` is called at the start of each part and
+  `rewind()` seeks the file back and restores the SHA-256 state, so a retried part is read and hashed again from its
+  start and the file's checksum stays right. Download: `downloadPart` appends, so each attempt first deletes the
+  `.enc` file and truncates the `.part` file back to the bytes of the parts that are already done.
+* Not retried: `CryptoError` while decrypting (a wrong key is not a transient fault), and anything that fails
+  outside a part, such as the database write.
+* A permanent error (for example a wrong bot token) is also retried, so it costs about a minute before the file
+  is reported as failed.
+* An upload that failed *after* Telegram had stored the document (the reply got lost) leaves that first message
+  in the chat as an orphan, the same as any other failed upload (see Known gaps).
 
 > **Integrity limits.** The checksum detects a difference between what was uploaded and what was saved. It cannot
 > repair it, and it only covers files when they are downloaded.
@@ -173,6 +201,7 @@ same key needed). `services/BackupService.py` also does Export / Import of datab
 ## Known gaps (also in the README roadmap)
 
 * Cancelled/failed uploads and deletes leave orphaned messages in the chat; no cleanup exists.
-* No resume: an interrupted multi-GB upload restarts from zero.
+* No resume: an interrupted multi-GB upload restarts from zero (a single failed part is retried, see above, but
+  once the retries are used up the file starts over on a manual retry).
 * One transfer at a time, in a modal dialog.
 * No duplicate detection.

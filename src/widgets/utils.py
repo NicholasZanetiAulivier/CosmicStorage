@@ -1,4 +1,4 @@
-"""Qt helpers shared by the widgets: .ui loading, res/ paths and display formatting."""
+"""Qt helpers shared by the widgets: .ui loading, res/ paths, display formatting and the part retry helper."""
 from PySide6.QtUiTools import QUiLoader
 from PySide6.QtWidgets import QApplication
 from PySide6.QtCore import QFile, QIODevice
@@ -52,6 +52,36 @@ def describeError(e: BaseException, limit: int = 200) -> str:
     if type(e).__name__ not in text and not isinstance(e, (RuntimeError, OSError)):
         text = f"{type(e).__name__}: {text}"
     return text if len(text) <= limit else text[:limit - 1] + "..."
+
+
+PART_RETRIES = 5            #how often ONE part of a transfer is tried again before the whole file fails
+RETRY_BASE_DELAY = 2.0      #seconds before the first retry; doubles every time ...
+RETRY_MAX_DELAY = 30.0      #... up to this (2, 4, 8, 16, 30 s = about a minute in total)
+
+
+def retryPart(action, what: str, log, cancel, cancelledError, retries: int = PART_RETRIES, giveUpOn: tuple = ()):
+    """Call `action()` and return its result; if it raises, wait a little and call it again, up to `retries` more times.
+
+    Used for ONE part of an upload or download, so a failure in the last of 100 parts does not throw away
+    the 99 that are already done. `action` must be safe to repeat: it has to undo what a half-finished
+    attempt left behind (a stream that moved on, a partly written file).
+    The last exception is re-raised once the retries are used up, and at once for `giveUpOn` types (errors a
+    retry cannot fix, e.g. a wrong encryption key). A cancelled transfer is never retried: while waiting,
+    `cancel` (a threading.Event) is watched and `cancelledError` is raised as soon as it is set.
+    `what` names the part in the log.
+    """
+    retry = 0
+    while True:
+        try:
+            return action()
+        except Exception as e:
+            if cancel.is_set() or isinstance(e, giveUpOn) or retry >= retries:
+                raise
+            retry += 1
+            delay = min(RETRY_BASE_DELAY * 2 ** (retry - 1), RETRY_MAX_DELAY)
+            log.warning("%s failed (%s); retry %d/%d in %.0f s", what, describeError(e), retry, retries, delay)
+            if cancel.wait(delay):
+                raise cancelledError() from e
 
 
 def formatTimestamp(value: str) -> str:

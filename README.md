@@ -23,6 +23,7 @@ forms a folder tree like Windows Explorer.
 | Delete (**Del** or right-click) with a confirmation listing what goes; the uploaded data stays in the Telegram chat | done |
 | Download (double-click a file, right-click, or the toolbar arrow): several items, folders recursively, parts joined in order into a folder you choose; nothing on disk is overwritten | done |
 | Uploading folders by drag & drop, with their subfolders (merges into existing folders) | done |
+| A failed part of an upload or download is retried up to 5 times (waiting 2-30 s between tries) before the file is put on the failed list | done |
 | Checksums: a SHA-256 of every file is stored at upload and verified after download; a mismatch is reported and nothing is saved | done |
 
 ## Roadmap / feature ideas
@@ -59,7 +60,6 @@ starting point.
 
 * Remember column widths, window size and the last sort order between runs.
 * Drag files out of the explorer into the OS file manager to download them.
-* Automatically retry transient failures a couple of times before they are put on the failed list.
 
 ## Requirements
 

@@ -97,7 +97,7 @@ import re
 from core.signals import Signals
 from core.logger import getLogger
 from core.config import localModeEnabled
-from widgets.utils import toResPath, formatSize, formatTimestamp, describeError
+from widgets.utils import toResPath, formatSize, formatTimestamp, describeError, retryPart
 from functools import partial
 from services.DatabaseService import DatabaseManager, FilePart, MoveBlocked
 from services.TelegramManager import TelegramManager
@@ -207,16 +207,32 @@ class UploadCancelled(Exception):
 
 class _HashingReader:
     """Passes read() on to an open file and feeds everything that was read into `digest`, so the checksum
-    covers exactly the bytes that were encrypted and sent."""
+    covers exactly the bytes that were encrypted and sent.
+
+    mark() / rewind() let a part that failed to upload be read (and hashed) again from its start."""
 
     def __init__(self, fp, digest):
         self._fp = fp
         self._digest = digest
+        self._mark = (fp.tell(), digest.copy())
 
     def read(self, n: int = -1) -> bytes:
         data = self._fp.read(n)
         self._digest.update(data)
         return data
+
+    def mark(self):
+        """Remember the current file position and checksum state: the start of a part."""
+        self._mark = (self._fp.tell(), self._digest.copy())
+
+    def rewind(self):
+        """Go back to the last mark(): the file position and the checksum are restored."""
+        position, digest = self._mark
+        self._fp.seek(position)
+        self._digest = digest.copy()
+
+    def hexdigest(self) -> str:
+        return self._digest.hexdigest()
 
 
 @dataclass
@@ -445,6 +461,7 @@ class UploadWorker(QRunnable):
     def _uploadOne(self, tg: TelegramManager, path: Path, number: int, fileCount: int) -> tuple[str, list[FilePart]]:
         """Upload one file part by part and return (SHA-256 of the file, its parts). The caller registers them in the database.
 
+        A part that fails is sent again up to PART_RETRIES times (retryPart) before the file fails.
         Raises UploadCancelled (from inside the stream) if cancel() was called.
         """
         total = path.stat().st_size
@@ -477,9 +494,8 @@ class UploadWorker(QRunnable):
             self._report(sentBefore + sentInPart, total)
 
         parts: list[FilePart] = []
-        digest = hashlib.sha256()
         with open(path, 'rb') as currFile:
-            reader = _HashingReader(currFile, digest)
+            reader = _HashingReader(currFile, hashlib.sha256())
             order = 1
             remaining = total
             while remaining > 0:
@@ -487,15 +503,24 @@ class UploadWorker(QRunnable):
                     raise UploadCancelled()
                 size = min(partSize, remaining)     #streamed from disk, never held in memory
                 partStarted = perf_counter()
-                sentInPart = 0
                 partBytes = size
-                if local:
-                    self.signals.fileWaiting.emit(sentBefore, total, order, partCount)
-                uploadLog.info("%s: uploading part %d/%d (%s)...", label, order, partCount, formatSize(size))
-                encrypted = EncryptingReader(reader, size, key)
-                res = tg.sendDocumentPart(encrypted, encryptedSize(size), "part", onBytes)
-                if res == None:
-                    raise RuntimeError(f"Telegram rejected part {order}/{partCount}")
+                reader.mark()       #start of this part: a failed attempt is read (and hashed) again from here
+
+                def sendPart():
+                    nonlocal sentInPart
+                    reader.rewind()
+                    sentInPart = 0
+                    if local:
+                        self.signals.fileWaiting.emit(sentBefore, total, order, partCount)
+                    uploadLog.info("%s: uploading part %d/%d (%s)...", label, order, partCount, formatSize(size))
+                    encrypted = EncryptingReader(reader, size, key)
+                    res = tg.sendDocumentPart(encrypted, encryptedSize(size), "part", onBytes)
+                    if res == None:
+                        raise RuntimeError(f"Telegram rejected part {order}/{partCount}")
+                    return res
+
+                #A failed part is tried again (PART_RETRIES times) before the whole file is given up
+                res = retryPart(sendPart, f"{label}: part {order}/{partCount}", uploadLog, self._cancel, UploadCancelled)
                 result = res["result"]
                 doc = result["document"]
                 parts.append(FilePart(order, doc["file_id"], doc["file_unique_id"], result.get("message_id"), size))
@@ -506,7 +531,7 @@ class UploadWorker(QRunnable):
                 order += 1
                 self._report(sentBefore, total, force=True)     #this part is confirmed by Telegram
         self._report(total, total, force=True)
-        return digest.hexdigest(), parts
+        return reader.hexdigest(), parts
 
 
 class ExplorerWidget:

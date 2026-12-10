@@ -10,6 +10,11 @@ NAMES ON DISK
   Nothing is overwritten: a file whose name is taken becomes 'name (2).ext'. A folder merges into an existing
   folder of the same name. Characters the operating system does not allow are replaced with '_'.
 
+RETRIES
+  A part that fails (network error, Telegram error, incomplete data) is fetched again up to PART_RETRIES times
+  (widgets/utils.py retryPart) before the file fails, so a hiccup in the last of 100 parts costs one part, not
+  the whole file. Whatever the failed attempt left behind is removed first. A wrong key (CryptoError) is not retried.
+
 CANCEL stops after the current block (also while the checksum is verified). Files that were already completed are kept.
 """
 import hashlib
@@ -23,10 +28,10 @@ from time import perf_counter
 from PySide6.QtCore import QObject, QRunnable, Signal, Slot
 
 from core.logger import getLogger
-from services.CryptoService import decryptStream, encryptedSize, loadOrCreateKey
+from services.CryptoService import CryptoError, decryptStream, encryptedSize, loadOrCreateKey
 from services.DatabaseService import DatabaseManager
 from services.TelegramManager import TelegramManager, CLOUD_PART_SIZE
-from widgets.utils import formatSize, describeError
+from widgets.utils import formatSize, describeError, retryPart
 
 log = getLogger("download")
 
@@ -260,19 +265,31 @@ class DownloadWorker(QRunnable):
             temp.touch(exist_ok=False)
             for part in parts:
                 checkCancel()
-                if tg.isLocal:                          #no progress while the server fetches the part
-                    self.signals.fileWaiting.emit(done, total, part.order, len(parts))
-                received, partSize = 0, part.size
-                got = tg.downloadPart(part.tgFileId, encrypted, onBytes)
-                if got != encryptedSize(part.size):
-                    raise RuntimeError(f"part {part.order} is incomplete ({got} of {encryptedSize(part.size)} bytes)")
-                with open(encrypted, "rb") as source, open(temp, "ab") as out:
-                    decryptStream(source, out, key, checkCancel)
-                    written = out.tell()
-                encrypted.unlink()
+
+                def fetchPart():
+                    nonlocal received, partSize
+                    #Undo what an earlier failed attempt left: downloadPart APPENDS to `encrypted`, and a part
+                    #may have been decrypted halfway into `temp`.
+                    encrypted.unlink(missing_ok=True)
+                    if temp.stat().st_size != done:
+                        with open(temp, "r+b") as f:
+                            f.truncate(done)
+                    if tg.isLocal:                      #no progress while the server fetches the part
+                        self.signals.fileWaiting.emit(done, total, part.order, len(parts))
+                    received, partSize = 0, part.size
+                    got = tg.downloadPart(part.tgFileId, encrypted, onBytes)
+                    if got != encryptedSize(part.size):
+                        raise RuntimeError(f"part {part.order} is incomplete ({got} of {encryptedSize(part.size)} bytes)")
+                    with open(encrypted, "rb") as source, open(temp, "ab") as out:
+                        decryptStream(source, out, key, checkCancel)
+                        written = out.tell()
+                    encrypted.unlink()
+                    if written != done + part.size:
+                        raise RuntimeError(f"part {part.order} does not have the expected size")
+
+                retryPart(fetchPart, f"[{number}/{fileCount}] {node['name']}: part {part.order}/{len(parts)}",
+                          log, self._cancel, DownloadCancelled, giveUpOn=(CryptoError,))
                 done += part.size
-                if written != done:
-                    raise RuntimeError(f"part {part.order} does not have the expected size")
                 self._report(done, total, force=True)
             self._verify(temp, node["sha256"], total)
             final = freePath(folder, safeName(node["name"]))
