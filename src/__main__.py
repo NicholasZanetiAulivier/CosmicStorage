@@ -16,12 +16,13 @@ PROJECT MAP  (src/ is the import root, so modules import as `core.x`, `widgets.x
   core/config.py               config.ini reader/writer (bot token + chat id)
   core/paths.py                dev vs PyInstaller locations: resPath() for res/, dataDir() for the DB
   core/signals.py              Signals enum: events widgets send to the Application
-  services/DatabaseService.py  ALL SQL: DatabaseManager (schema, migration, tree queries, addFile)
+  services/DatabaseService.py  ALL SQL: DatabaseManager (schema, migration, tree queries, addFile/addFiles)
   services/BotApiServer.py     starts and stops the bundled local telegram-bot-api server (docs/LOCAL_BOT_API.md)
   services/TelegramManager.py  thin Telegram Bot API client (sendDocument, getFile, ...)
   widgets/GuiApplication.py    Application(QApplication): loads the two screens and switches between them
   widgets/StartUpWidget.py     screen 1: asks for bot token + chat id (res/ui/startUp.ui)
   widgets/ExplorerWidget.py    screen 2: file table, drag & drop / "+" upload, UploadWorker thread
+  widgets/UploadProgressDialog.py  modal progress dialog for uploads (res/ui/uploadProgress.ui): 2 bars, counts, Cancel
   widgets/utils.py             .ui loading, res paths, size/date formatting
   res/ui/*.ui                  screens designed in pyside6-designer; widgets are looked up BY objectName
                                (e.g. self.page.upButton), so keep those names when editing in Designer

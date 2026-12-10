@@ -16,11 +16,14 @@ SECURITY: self.baseUrl contains the bot token. Never log it or any URL built fro
 """
 import io
 import shutil
+import socket
 from json import loads
 from pathlib import Path
 
-from requests import get, post
-from requests_toolbelt.multipart.encoder import MultipartEncoder
+from http.client import HTTPConnection, HTTPSConnection
+from urllib.parse import urlsplit
+
+from requests import get, post, Request
 
 from core.config import optionalReadConfig
 from core.logger import getLogger
@@ -60,6 +63,7 @@ class _Slice:
 class TelegramManager:
     def __init__(self):
         self.refreshIdentity()
+        self._conn = None       #connection of the sendDocument in flight (see abort)
 
     def refreshIdentity(self):
         """Re-read token/chat id from config (call after the user edited them on the start-up screen)."""
@@ -104,28 +108,79 @@ class TelegramManager:
             return loads(res.text)
         log.warning("Telegram getChat returned HTTP %s", res.status_code)
 
-    def sendDocument(self, file, filename: str = "document"):
+    def sendDocument(self, file, filename: str = "document", onProgress=None):
         """Upload `file` to the chat, streaming it (nothing is read into memory beyond small blocks).
 
         `file` may be bytes, an open binary file, or a _Slice. Limits: see maxPartSize.
         Returns the response dict; the stored document is at result["result"]["document"]
         (file_id, file_unique_id, file_size) and the chat message id at result["result"]["message_id"].
         Returns None if Telegram answered with an error.
+
+        `onProgress(bytesJustSent)` is called after every chunk written to the socket (see _postWithProgress);
+        raising from it aborts the upload and the exception propagates.
         """
         if isinstance(file, (bytes, bytearray)):
             file = io.BytesIO(file)
-        # encoder = MultipartEncoder(fields={
-        #     "chat_id": str(self.chatId),
-        #     "document": (filename, file, "application/octet-stream"),
-        # })
-        res = post(f"{self.baseUrl}/sendDocument", files = {"document": file}, data = {"chat_id": self.chatId})
-        if(res.status_code == 200):
-            return loads(res.text)
-        log.error("Telegram sendDocument failed: HTTP %s %s", res.status_code, res.text[:300])
+        #The multipart body is built by requests exactly as before (`files=`; it holds one part in memory),
+        #but it is not handed to requests to send. _postWithProgress writes it to the socket in chunks.
+        prepared = Request("POST", f"{self.baseUrl}/sendDocument", files={"document": file}, data={"chat_id": self.chatId}).prepare()
+        status, text = self._postWithProgress(prepared, onProgress)
+        if status == 200:
+            return loads(text)
+        log.error("Telegram sendDocument failed: HTTP %s %s", status, text[:300])
 
-    def sendDocumentPart(self, fp, size: int, filename: str = "document"):
-        """Upload the next `size` bytes of the open file `fp` as one document (see sendDocument)."""
-        return self.sendDocument(_Slice(fp, size), filename)
+    def abort(self):
+        """Break the sendDocument that is running on another thread (it then raises). Thread-safe.
+
+        Needed because in local mode the call spends most of its time waiting for the Bot API
+        server's answer, where no progress callback can run.
+        """
+        conn = self._conn
+        if conn is not None and conn.sock is not None:
+            try:
+                conn.sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def _postWithProgress(self, prepared, onProgress=None, chunkSize: int = 64 * 1024) -> tuple[int, str]:
+        """Send an already prepared POST request (bytes body) and return (status, response text).
+
+        NOTE on what "sent" means: onProgress counts bytes handed to the OS socket. With a remote host
+        that tracks the real upload closely; with the local Bot API server (127.0.0.1) it only measures
+        the copy to that server, which is nearly instant. The real upload to Telegram happens afterwards,
+        while conn.getresponse() waits, and the server reports nothing about it.
+
+        requests cannot report how much of a body has been sent, so the request line, the headers
+        requests prepared (incl. Content-Length and the multipart boundary) and the body are written
+        with http.client, `chunkSize` bytes at a time, calling onProgress(len(chunk)) after each one.
+        """
+        url = urlsplit(prepared.url)
+        connect = HTTPSConnection if url.scheme == "https" else HTTPConnection
+        conn = connect(url.hostname, url.port)          #no timeout: same as the old requests call
+        self._conn = conn
+        try:
+            conn.putrequest("POST", url.path + (f"?{url.query}" if url.query else ""), skip_accept_encoding=True)
+            for name, value in prepared.headers.items():
+                conn.putheader(name, value)
+            conn.endheaders()
+            body = memoryview(prepared.body)
+            for start in range(0, len(body), chunkSize):
+                chunk = body[start:start + chunkSize]
+                conn.send(chunk)
+                if onProgress is not None:
+                    onProgress(len(chunk))
+            response = conn.getresponse()
+            return response.status, response.read().decode("utf-8", "replace")
+        finally:
+            self._conn = None
+            conn.close()
+
+    def sendDocumentPart(self, fp, size: int, filename: str = "document", onProgress=None):
+        """Upload the next `size` bytes of the open file `fp` as one document (see sendDocument).
+
+        `onProgress(bytesJustSent)` runs on the calling thread while the part is sent.
+        """
+        return self.sendDocument(_Slice(fp, size), filename, onProgress)
 
     def sendMessage(self, message):
         body = {

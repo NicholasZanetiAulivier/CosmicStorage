@@ -321,17 +321,35 @@ class DatabaseManager:
         The file's size_bytes is filled in by the database from the parts.
         """
         with self.transaction() as con:
-            finalName = self._uniqueName(parentId, name)
-            if finalName != name:
-                log.info("Name '%s' already exists in that directory, using '%s'", name, finalName)
-            fileId = con.execute(
-                "INSERT INTO nodes (parent_id, name, is_directory, mime_type) VALUES (?, ?, 0, ?)",
-                [parentId, finalName, mimeType]
-            ).lastrowid
-            con.executemany(
-                "INSERT INTO file_parts (file_id, part_order, tg_file_id, tg_file_unique_id, tg_message_id, size_bytes) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                [(fileId, p.order, p.tgFileId, p.tgUniqueId, p.tgMessageId, p.size) for p in parts]
-            )
+            fileId = self._insertFile(con, parentId, name, mimeType, parts)
         log.debug("Registered file id %d with %d part(s)", fileId, len(parts))
+        return fileId
+
+    def addFiles(self, parentId: int, files: list[tuple[str, str | None, list[FilePart]]]) -> list[int]:
+        """Register several fully uploaded files in ONE transaction: all of them or none of them.
+
+        `files` is a list of (name, mimeType, parts). Used by the upload batch, which only touches
+        the database after every file is on Telegram, so a cancelled batch leaves no trace here.
+        Names that collide (also between files of the same batch) get ' (2)'-style suffixes.
+        Returns the new node ids in the same order.
+        """
+        with self.transaction() as con:
+            ids = [self._insertFile(con, parentId, name, mime, parts) for name, mime, parts in files]
+        log.debug("Registered %d file(s) in one transaction", len(ids))
+        return ids
+
+    def _insertFile(self, con, parentId: int, name: str, mimeType: str | None, parts: list[FilePart]) -> int:
+        """The INSERTs behind addFile/addFiles. Must be called inside transaction()."""
+        finalName = self._uniqueName(parentId, name)
+        if finalName != name:
+            log.info("Name '%s' already exists in that directory, using '%s'", name, finalName)
+        fileId = con.execute(
+            "INSERT INTO nodes (parent_id, name, is_directory, mime_type) VALUES (?, ?, 0, ?)",
+            [parentId, finalName, mimeType]
+        ).lastrowid
+        con.executemany(
+            "INSERT INTO file_parts (file_id, part_order, tg_file_id, tg_file_unique_id, tg_message_id, size_bytes) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            [(fileId, p.order, p.tgFileId, p.tgUniqueId, p.tgMessageId, p.size) for p in parts]
+        )
         return fileId

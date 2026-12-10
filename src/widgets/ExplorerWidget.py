@@ -6,13 +6,19 @@ OVERVIEW
                   plusButton, pathEdit, searchEdit, table.
   EventFilter     makes the page accept files dragged in from the OS file manager.
   UploadWorker    QRunnable that uploads files to Telegram on a pool thread.
-  WorkerSignals   Qt signal holder so the worker can tell the GUI thread it finished.
+  WorkerSignals   Qt signal holder so the worker can report progress to the GUI thread.
+  UploadResult    what the worker reports when it ends (stored / failed / discarded / cancelled / error).
+  (widgets/UploadProgressDialog.py shows the progress and owns the Cancel button.)
 
 UPLOAD FLOW  ("+" button or drag & drop)
-  onFilesUpload(paths) -> UploadWorker(paths, currentParent) on self.threadPool
+  onFilesUpload(paths) -> ignored while an upload is running (self.uploading); otherwise the progress
+    dialog opens (modal) and UploadWorker(paths, currentParent) starts on self.threadPool
     for each file: stream one part (<= ~2 GB local, 50 MB cloud) -> TelegramManager.sendDocumentPart -> collect FilePart
-    after ALL parts of a file are uploaded: DatabaseManager.addFile() stores it atomically
-    when the worker ends it emits `finished` -> loadFileList() refreshes the table on the GUI thread
+                   (progress signals feed the dialog's two bars; Cancel aborts the stream)
+    after ALL files are on Telegram: DatabaseManager.addFiles() stores the whole batch in ONE transaction.
+    If the user cancels, nothing is written, not even the files that were already uploaded.
+    when the worker ends it emits `finished` -> the dialog shows the summary -> loadFileList() refreshes the table;
+    when the user closes the dialog, uploading is allowed again
 
 STATE: self.currentParent is the id of the directory being shown (DatabaseManager.ROOT_ID = '/').
 Folder navigation / creation / rename / download are not wired to the UI yet (the database
@@ -28,8 +34,11 @@ from functools import partial
 from services.DatabaseService import DatabaseManager, FilePart
 from services.TelegramManager import TelegramManager
 from services.BotApiServer import BotApiServer, BotApiError
+from widgets.UploadProgressDialog import UploadProgressDialog
 from time import sleep, perf_counter
 from math import ceil
+from dataclasses import dataclass
+import threading
 
 from pathlib import Path
 import mimetypes
@@ -67,60 +76,141 @@ class EventFilter(QObject):
         return False
 
 
+class UploadCancelled(Exception):
+    """Raised inside the upload stream when the user pressed Cancel (not an OSError on purpose,
+    so `requests`/urllib3 let it through instead of wrapping it)."""
+
+
+@dataclass
+class UploadResult:
+    """Final outcome of one UploadWorker run."""
+    stored: int = 0             #files written to the database
+    failed: int = 0             #files that could not be uploaded (errors, folders, ...)
+    discarded: int = 0          #files fully uploaded but dropped because the batch was cancelled
+    cancelled: bool = False
+    error: str | None = None    #set when the database write failed or the worker crashed
+
+
 class WorkerSignals(QObject):
-    """QRunnable is not a QObject, so the worker's Qt signals live on this helper object."""
-    finished : Signal = Signal()
+    """QRunnable is not a QObject, so the worker's Qt signals live on this helper object.
+
+    Sizes are `object` (Python int) on purpose: Qt's int is 32 bit and files can be larger than 2 GB.
+    """
+    fileStarted : Signal = Signal(int, int, str, object)    #number (1-based), total files, name, size in bytes
+    fileProgress : Signal = Signal(object, object)          #bytes of this file that Telegram/the network really took, size of this file
+    fileWaiting : Signal = Signal(object, object, int, int) #local mode: a part is with the Bot API server (confirmed bytes, size, part, partCount)
+    fileDone : Signal = Signal(int, bool)                   #number, uploaded OK?
+    committing : Signal = Signal()                          #all files are on Telegram, writing to the database now
+    finished : Signal = Signal(object)                      #UploadResult; always emitted exactly once
 
 
 class UploadWorker(QRunnable):
     """Uploads files to Telegram and registers them in the database. Runs on a QThreadPool thread.
 
-    Parts are <= TelegramManager.maxPartSize bytes: ~2 GB with the local Bot API server, 50 MB in cloud mode.
-    Folders are skipped (not supported yet). If one file fails the error is logged and the
-    remaining files are still attempted. Always emits signals.finished at the end, even on failure.
+    Parts are <= TelegramManager.maxPartSize bytes: ~2 GB with the local Bot API server, 20 MB in cloud mode.
+    Folders are skipped (not supported yet) and counted as failed. If one file fails the error is
+    logged and the remaining files are still attempted.
+
+    The database is only touched AFTER every file is on Telegram, in one transaction. So cancel()
+    (callable from the GUI thread) leaves no trace in the database. Parts that were already sent
+    stay on Telegram as unreferenced messages, same as for a failed upload.
+    Always emits signals.finished(UploadResult) at the end, even on failure.
     """
+
+    PROGRESS_INTERVAL = 0.05    #seconds: progress signals are throttled, the stream reads in ~8 KB blocks
 
     def __init__(self, files: list[str], parentId: int):
         super().__init__()
         self.files = files          #absolute local paths
         self.parentId = parentId    #id of the destination directory in `nodes`
         self.signals = WorkerSignals()
+        self._cancel = threading.Event()
+        self._lastEmit = 0.0
+        self._tg: TelegramManager | None = None     #the connection owner of this run (for cancel)
+
+    def cancel(self):
+        """Ask the worker to stop as soon as possible (thread-safe). Also breaks a request that is
+        waiting for the Bot API server, so cancelling does not have to wait for Telegram."""
+        self._cancel.set()
+        tg = self._tg
+        if tg is not None:
+            tg.abort()
 
     @Slot()
     def run(self):
-        #Own connections: sqlite3 connections cannot be shared between threads
-        db : DatabaseManager = DatabaseManager()
-        tg : TelegramManager = TelegramManager()
         started = perf_counter()
-        stored = failed = skipped = 0
+        result = UploadResult()
         try:
-            destination = db.getPath(self.parentId)
-            uploadLog.info("Upload started: %d item(s) -> %s", len(self.files), destination)
-
-            for number, file in enumerate(self.files, 1):
-                path = Path(file)
-                if not path.is_file():
-                    uploadLog.warning("[%d/%d] Skipped %s: not a regular file (folders are not supported yet)", number, len(self.files), path.name)
-                    skipped += 1
-                    continue
-                try:
-                    self._uploadOne(db, tg, path, number)
-                    stored += 1
-                except Exception:
-                    #Parts already sent stay on Telegram but nothing was written to the database
-                    uploadLog.exception("[%d/%d] Upload FAILED for %s", number, len(self.files), path.name)
-                    failed += 1
+            #Own connections: sqlite3 connections cannot be shared between threads
+            db : DatabaseManager = DatabaseManager()
+            tg : TelegramManager = TelegramManager()
+            self._process(db, tg, result)
+        except Exception as e:
+            uploadLog.exception("Upload aborted by an unexpected error")
+            result.stored, result.discarded = 0, 0
+            result.failed = len(self.files)
+            result.error = f"unexpected error ({type(e).__name__})"
         finally:
-            del tg
-            del db
-            uploadLog.info("Upload finished in %.1fs: %d stored, %d failed, %d skipped", perf_counter() - started, stored, failed, skipped)
-            self.signals.finished.emit()
+            db = tg = None
+            uploadLog.info("Upload finished in %.1fs: %d stored, %d failed, %d discarded%s", perf_counter() - started,
+                           result.stored, result.failed, result.discarded, " (cancelled)" if result.cancelled else "")
+            self.signals.finished.emit(result)
 
-    def _uploadOne(self, db: DatabaseManager, tg: TelegramManager, path: Path, number: int):
-        """Upload one file part by part, then register it in the database in one transaction.
+    def _process(self, db: DatabaseManager, tg: TelegramManager, result: UploadResult):
+        self._tg = tg
+        destination = db.getPath(self.parentId)
+        uploadLog.info("Upload started: %d item(s) -> %s", len(self.files), destination)
 
-        The database only learns about the file once ALL parts are on Telegram, so a failed
-        upload never leaves a half-uploaded file in the explorer.
+        pending: list[tuple[str, str | None, list[FilePart]]] = []     #(name, mime, parts) of files that are on Telegram
+        for number, file in enumerate(self.files, 1):
+            if self._cancel.is_set():
+                break
+            path = Path(file)
+            if not path.is_file():
+                uploadLog.warning("[%d/%d] Skipped %s: not a regular file (folders are not supported yet)", number, len(self.files), path.name)
+                result.failed += 1
+                self.signals.fileDone.emit(number, False)
+                continue
+            try:
+                parts = self._uploadOne(tg, path, number)
+            except Exception as e:
+                if self._cancel.is_set():       #includes UploadCancelled and errors caused by the aborted stream
+                    break
+                #Parts already sent stay on Telegram but nothing is written to the database
+                uploadLog.exception("[%d/%d] Upload FAILED for %s", number, len(self.files), path.name)
+                result.failed += 1
+                self.signals.fileDone.emit(number, False)
+                continue
+            pending.append((path.name, mimetypes.guess_type(path.name)[0], parts))
+            self.signals.fileDone.emit(number, True)
+
+        if self._cancel.is_set():
+            result.cancelled = True
+            result.discarded = len(pending)
+            uploadLog.info("Upload cancelled: %d uploaded file(s) discarded, nothing written to the database", len(pending))
+            return
+
+        if pending:
+            self.signals.committing.emit()
+            try:
+                ids = db.addFiles(self.parentId, pending)
+                result.stored = len(ids)
+                uploadLog.info("Stored %d file(s) in %s", len(ids), destination)
+            except Exception as e:
+                uploadLog.exception("Writing the uploaded files to the database FAILED")
+                result.failed += len(pending)
+                result.error = f"could not save to the database ({type(e).__name__})"
+
+    def _report(self, sent: int, total: int, force: bool = False):
+        now = perf_counter()
+        if force or now - self._lastEmit >= self.PROGRESS_INTERVAL:
+            self._lastEmit = now
+            self.signals.fileProgress.emit(sent, total)
+
+    def _uploadOne(self, tg: TelegramManager, path: Path, number: int) -> list[FilePart]:
+        """Upload one file part by part and return its parts. The caller registers them in the database.
+
+        Raises UploadCancelled (from inside the stream) if cancel() was called.
         """
         total = path.stat().st_size
         partSize = tg.maxPartSize
@@ -129,17 +219,42 @@ class UploadWorker(QRunnable):
         uploadLog.info("%s: %s in %d part(s)", label, formatSize(total), partCount)
         if total == 0:
             uploadLog.warning("%s: file is empty, it will be registered without any parts", label)
+        self.signals.fileStarted.emit(number, len(self.files), path.name, total)
+        self._report(0, total, force=True)
 
-        fileStarted = perf_counter()
+        #Honest progress: with the LOCAL Bot API server the bytes reach it over 127.0.0.1 in a blink,
+        #and the real (slow) upload to Telegram is invisible until the server answers. So in local mode
+        #only parts Telegram has CONFIRMED count, and the dialog is told that it is waiting (fileWaiting).
+        #In cloud mode the bytes go straight to Telegram, so bytes sent are real progress.
+        local = tg.isLocal
+        sentBefore = 0      #bytes of the parts that are confirmed
+        sentInPart = 0
+        partBytes = 0
+
+        def onBytes(n: int):
+            nonlocal sentInPart
+            if self._cancel.is_set():
+                raise UploadCancelled()
+            if local:
+                return
+            sentInPart = min(sentInPart + n, partBytes)     #the request body is slightly larger than the part (multipart framing)
+            self._report(sentBefore + sentInPart, total)
+
         parts: list[FilePart] = []
         with open(path, 'rb') as currFile:
             order = 1
             remaining = total
             while remaining > 0:
+                if self._cancel.is_set():
+                    raise UploadCancelled()
                 size = min(partSize, remaining)     #streamed from disk, never held in memory
                 partStarted = perf_counter()
+                sentInPart = 0
+                partBytes = size
+                if local:
+                    self.signals.fileWaiting.emit(sentBefore, total, order, partCount)
                 uploadLog.info("%s: uploading part %d/%d (%s)...", label, order, partCount, formatSize(size))
-                res = tg.sendDocumentPart(currFile, size, path.name)
+                res = tg.sendDocumentPart(currFile, size, path.name, onBytes)
                 if res == None:
                     raise RuntimeError(f"Telegram rejected part {order}/{partCount} (see the error above)")
                 result = res["result"]
@@ -148,10 +263,11 @@ class UploadWorker(QRunnable):
                 elapsed = max(perf_counter() - partStarted, 1e-6)
                 uploadLog.info("%s: part %d/%d uploaded in %.1fs (%s/s)", label, order, partCount, elapsed, formatSize(int(size / elapsed)))
                 remaining -= size
+                sentBefore += size
                 order += 1
-
-        fileId = db.addFile(self.parentId, path.name, mimetypes.guess_type(path.name)[0], parts)
-        uploadLog.info("%s: stored as %s (%.1fs total)", label, db.getPath(fileId), perf_counter() - fileStarted)
+                self._report(sentBefore, total, force=True)     #this part is confirmed by Telegram
+        self._report(total, total, force=True)
+        return parts
 
 
 class ExplorerWidget:
@@ -190,6 +306,13 @@ class ExplorerWidget:
         self.currentParent = DatabaseManager.ROOT_ID    #directory currently shown
         self.connected = False                          #True once Telegram answered in show()
 
+        #Upload progress dialog (res/ui/uploadProgress.ui). `uploading` is True from the moment an
+        #upload starts until the user closes the dialog: no new upload may start in between.
+        self.uploading = False
+        self.uploadDialog = UploadProgressDialog(self.page)
+        self.uploadDialog.uploadFinished.connect(self.onUploadFinished)
+        self.uploadDialog.closed.connect(self.onUploadDialogClosed)
+
         #Drag & drop from the OS: the table must not accept drops itself (it would reject file URLs
         #and block the event from reaching the page), so the page gets the drops via an event filter.
         self.table.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
@@ -216,13 +339,30 @@ class ExplorerWidget:
         log.info("Database backup %s", "uploaded" if ok else "FAILED (see the error above)")
 
     def onFilesUpload(self, fileNames):
-        """Start uploading local files (list of paths) into the directory currently shown."""
-        #File read one by one
-        if fileNames:
-            log.info("Queued %d item(s) for upload into %s", len(fileNames), ExplorerWidget.db.getPath(self.currentParent))
-            self.worker = UploadWorker(files=fileNames, parentId = self.currentParent)
-            self.worker.signals.finished.connect(self.loadFileList)     #refresh the table when done
-            self.threadPool.start(self.worker)
+        """Start uploading local files (list of paths) into the directory currently shown.
+
+        Ignored while another upload (or its progress dialog) is still open.
+        """
+        if not fileNames:
+            return
+        if self.uploading:
+            log.warning("Ignored %d dropped/selected item(s): an upload is already in progress", len(fileNames))
+            return
+        log.info("Queued %d item(s) for upload into %s", len(fileNames), ExplorerWidget.db.getPath(self.currentParent))
+        self.uploading = True
+        self.plusButton.setEnabled(False)
+        self.worker = UploadWorker(files=fileNames, parentId = self.currentParent)
+        self.uploadDialog.begin(self.worker, len(fileNames))     #connects to the worker's signals and opens the dialog
+        self.threadPool.start(self.worker)
+
+    def onUploadFinished(self, result: UploadResult):
+        """The worker ended (done, failed or cancelled): show what is now in the database."""
+        self.loadFileList()
+
+    def onUploadDialogClosed(self):
+        """The user closed the progress dialog: uploads are allowed again."""
+        self.uploading = False
+        self.plusButton.setEnabled(True)
 
     @Slot()
     def loadFileList(self):

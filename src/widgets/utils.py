@@ -7,20 +7,23 @@ from core.paths import resPath
 
 loader:QUiLoader = QUiLoader()
 
-def loadUiFile(source: str, width: int = 800, height: int = 600):
+def loadUiFile(source: str, width: int | None = 800, height: int | None = 600, parent=None):
     """Load a Designer .ui file into a QWidget (look children up by objectName, e.g. widget.table).
 
     NOTE: also locks the window to width x height (setFixedSize), so the screens cannot be resized.
+    Pass width=None to keep the size designed in the .ui file instead.
+    `parent` is the owner widget (needed for dialogs so they open centred on, and block, their parent).
     `source` must come from toResPath("ui/<name>.ui").
     """
     file = QFile(source)
     if not file.open(QIODevice.ReadOnly):
         raise RuntimeError(f"Cannot open {source}: {file.errorString()}")
-    data = loader.load(file)
-    data.setFixedSize(width,height)
+    data = loader.load(file, parent)
     file.close()
     if not data:
         raise RuntimeError(loader.errorString())
+    if width is not None and height is not None:
+        data.setFixedSize(width, height)
     return data
 
 
