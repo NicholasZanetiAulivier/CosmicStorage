@@ -1,0 +1,164 @@
+# Uploads, downloads and the Telegram client
+
+> **AI-generated documentation.** Written by Claude (Anthropic's AI assistant) on 2026-12-10 from reading the
+> source code; not reviewed line by line by a human and not verified by running the app. The code is the final
+> authority. See [README.md](README.md) for the full notice.
+
+## Local mode vs cloud mode
+
+| | Local mode | Cloud mode |
+|---|---|---|
+| Endpoint | `http://127.0.0.1:<port>` (child process) | `https://api.telegram.org` |
+| Part size (`TelegramManager.maxPartSize`) | `LOCAL_PART_SIZE` = 2,000,000,000 bytes | `CLOUD_PART_SIZE` = 20,000,000 bytes |
+| Why that size | Server upload limit is 2000 MB | Hosted API accepts 50 MB uploads but only **20 MB downloads**, so bigger parts could not be fetched back |
+| `getFile` returns | An **absolute path on this computer** (the server's cache) | A relative path, bytes served from `/file/bot<token>/<path>` |
+| Download of a part | Moved (or copied) out of the server's cache | Streamed over HTTPS |
+| Needs | API ID/Hash, server binary, bot logged out of the hosted API | Bot token only |
+
+The mode is decided by `BotApiServer.isConfigured()` (see [ARCHITECTURE.md](ARCHITECTURE.md#configuration-modes)) every time
+it is asked, so `TelegramManager.isLocal` is not cached. Server setup, building and the manual test checklist are in
+[LOCAL_BOT_API.md](LOCAL_BOT_API.md).
+
+## Upload flow
+
+Triggered by the `+` button (file dialog, files only), drag & drop of files **or folders** from the OS, or the
+context menu. Entry point: `ExplorerWidget.onFilesUpload(paths)`.
+
+```mermaid
+sequenceDiagram
+    participant UI as ExplorerWidget (GUI thread)
+    participant D as UploadProgressDialog
+    participant W as UploadWorker (pool thread)
+    participant T as Telegram (via TelegramManager)
+    participant DB as db.sqlite3
+    UI->>UI: ignore if busy; set busy
+    UI->>D: begin(worker, count, destination)
+    UI->>W: threadPool.start(worker)
+    W->>W: _scan: walk dropped folders
+    loop each file
+        loop each part (<= maxPartSize)
+            W->>T: sendDocumentPart (streamed from disk)
+            T-->>W: file_id, file_unique_id, message_id
+        end
+        W-->>D: fileStarted / fileProgress / fileDone
+    end
+    W-->>D: committing
+    W->>DB: addTree(...) in ONE transaction
+    W-->>D: finished(UploadResult)
+    D-->>UI: uploadFinished, then closed
+    UI->>UI: loadFileList(); busy = false on close
+```
+
+Key points:
+
+* **Scan.** `_scan` turns the dropped paths into `(folders, files, unreadable)`. Folders are *key tuples* from the
+  destination, e.g. `((0, "Photos"), "2024")`. The leading index (`0`) keeps two dropped folders with the same name
+  apart. Symlinks to folders are not followed (`os.walk` plus an explicit skip). Folders that cannot be listed
+  become failures.
+* **Per file** (`_uploadOne`): `partCount = ceil(size / maxPartSize)`; each part is a `_Slice` view of the open file,
+  so memory use stays small. Telegram's reply provides `file_id`, `file_unique_id` and `message_id`, saved in a
+  `FilePart`. A `None` reply (HTTP error) raises `RuntimeError("Telegram rejected part ...")`.
+  Empty (0-byte) files get zero parts and are registered anyway with a warning.
+* **Commit is atomic and last.** After every file is on Telegram, `DatabaseManager.addTree()` writes all folders and
+  files in one transaction. If the database write fails, all pending files are reported as failed.
+* **Cancel** (`UploadWorker.cancel()`): sets an event and aborts the in-flight request. Nothing is written to the
+  database, **even files that were fully uploaded** (`UploadResult.discarded`). Their messages stay in the chat as orphans.
+* **A failed file** does not stop the batch: it is logged, listed in `UploadResult.failures` and the next file is tried.
+  Failed files are not written to the database either way.
+* **Retry** (`UploadWorker(retry=failures)`): a new worker for only the failed items. Each keeps its folder key so a
+  file of an uploaded folder goes back into that folder; folders that already exist are merged into.
+* `finished` is **always emitted exactly once**, even after a crash (the `finally` in `run()`).
+
+### Honest progress (why the bar looks odd in local mode)
+
+With the local server, bytes reach `127.0.0.1` almost instantly; the real upload to Telegram happens while the HTTP
+call waits for the answer, and the server reports nothing about it. So in local mode:
+
+* `onBytes` ignores byte counts; the worker emits `fileWaiting(confirmedBytes, total, part, partCount)` before each part;
+* the dialog switches the bar to a busy indicator with an elapsed-time label and only advances when Telegram
+  **confirms** a part.
+
+In cloud mode, bytes written to the socket are real progress and are reported (throttled to every 0.05 s).
+The file bar runs 0..1000 (`FILE_BAR_STEPS`) because a byte count would overflow a 32-bit int for large files.
+
+## Download flow
+
+Triggered by double-click or Enter on a file, the toolbar arrow, or the context menu (multi-selection allowed;
+double-clicking a folder opens it, it does not download). `ExplorerWidget.download(ids)` asks for a destination folder
+(remembered for next time, default: the OS Downloads folder), then starts a `DownloadWorker`.
+
+1. **Scan** (`DownloadWorker._scan`): `topLevelNodes` removes redundant selections; local folders are created
+   immediately (empty ones too; downloading the root puts its contents straight into the destination). An existing
+   **folder** of the same name is merged into; an existing **file** in the way makes the folder `name (2)`.
+2. **Per file** (`_downloadOne`):
+   * Validate the index: part orders must be exactly `1..n` and sizes must sum to the file size, else
+     `"the database is missing parts of this file"`.
+   * In cloud mode, refuse files with any part over 20 MB (`"switch on local mode to download it"`).
+   * Create `<random>.part` in the target folder, append each part in order via `TelegramManager.downloadPart`, check
+     each returned byte count equals the stored part size.
+   * Only then rename to the final name (`freePath` adds ` (2)`...; **nothing on disk is overwritten**). The temp file
+     is deleted in a `finally`, so failures and cancels leave no half files. Completed files are kept on cancel.
+3. **Names on disk**: `safeName` replaces `/` and NUL, and on Windows also `<>:"\|?*`, control characters, trailing
+   dots/spaces, and prefixes reserved device names (`CON`, `NUL`, `COM1`...) with `_`.
+4. **Retry** works like upload retry (`DownloadWorker(retry=...)`); items deleted from the index meanwhile fail with
+   `"no longer in the index"`.
+5. **Clean temp files** (local mode only; button in the download dialog): `BotApiServer.cleanTempFiles()` deletes the
+   server's cached downloads under `botapi/<bot>/documents|photos|...` and `botapi/tmp`, never its database or binlog.
+   Parts of finished downloads are *moved* out of the cache, so what remains is mostly the debris of failed or cancelled runs.
+
+> **Integrity limits.** A download is verified only against stored part *sizes*. There are no checksums (roadmap item 2),
+> so silent corruption with the right length would not be detected.
+
+## `TelegramManager`
+
+A thin client written with `requests` for simple calls and raw `http.client` for streaming calls.
+
+| Method | What it does | On failure |
+|---|---|---|
+| `getAuth()` | `GET getMe`, 10 s timeout. Logs a hint about `/logOut` on 401/404 in local mode. | returns `False` |
+| `getChat()` | `GET getChat` | returns `None` on HTTP error |
+| `sendDocument(file, filename, onProgress)` | Builds the multipart body with `requests`, then **writes it to the socket itself** in 64 KB chunks calling `onProgress(n)` (`_postWithProgress`). | returns `None` on non-200 |
+| `sendDocumentPart(fp, size, ...)` | `sendDocument(_Slice(fp, size), ...)`: sends the next `size` bytes of an open file. | same |
+| `sendMessage(text)` | `POST sendMessage` | **raises** `RuntimeError` |
+| `getDocument(file_id)` | `getFile`, returns `file_path` | raises `RuntimeError` |
+| `downloadPart(file_id, dest, onProgress)` | **Appends** one part to `dest`, returns bytes added | raises |
+| `abort()` | Shuts down the socket of the request in flight (thread-safe) | n/a |
+
+Details that are easy to trip over:
+
+* `requests` cannot report how much of a body was sent, hence the manual `http.client` write loop. There is **no
+  timeout** on the upload connection and none for local-mode GETs, because `getFile` only answers once the server has
+  fetched the whole part (up to 2 GB).
+* `onProgress` may raise (that is how cancel stops an upload mid-stream); the exception propagates. `UploadCancelled`
+  deliberately does not subclass `OSError` so lower layers do not wrap it.
+* `_Slice` exposes `read`, `__len__` and a `tell()` that returns 0 because the multipart encoder computes the length as
+  `len(obj) - tell()`.
+* `downloadPart` in local mode **moves** the cached file when the destination is empty (so a one-part file is not
+  copied), otherwise copies it and unlinks the cache file. The first download of a part consumes it from the cache; downloading the same
+  file again makes the server fetch it from Telegram again.
+* One `TelegramManager` instance holds one in-flight connection (`self._conn`); that is why each worker has its own.
+
+### Database backup
+
+`ExplorerWidget.backupDatabase()` sends `db.sqlite3` as a document named `db.sqlite3` on normal quit (see shutdown order in
+[ARCHITECTURE.md](ARCHITECTURE.md#shutdown-sequence)). It reads the live file with a plain `open()`. There is no
+restore feature and no versioning: the chat just accumulates backups. To restore manually, download the latest
+`db.sqlite3` from the chat and put it in the data folder (keep the current one aside first).
+
+## Security notes
+
+* The bot token is part of every Bot API URL. `TelegramManager.baseUrl` contains it: never log it or any URL built from it.
+  `logger.py` masks token-looking strings and `describeError()` masks the configured token, but do not rely on that.
+  Log exception **types**, as the existing code does.
+* `config.ini` stores token, chat id and API hash **in plain text**.
+* Parts are stored in the chat **unencrypted** (client-side encryption is roadmap item 1).
+* The local server binds `127.0.0.1` only; `api_hash` is passed through environment variables, not the command line.
+* Telegram requires a bot to be logged out of the hosted API (`/logOut`, then ~10 minutes) before it can use a local server;
+  see [LOCAL_BOT_API.md](LOCAL_BOT_API.md).
+
+## Known gaps (also in the README roadmap)
+
+* Cancelled/failed uploads and deletes leave orphaned messages in the chat; no cleanup exists.
+* No resume: an interrupted multi-GB upload restarts from zero.
+* One transfer at a time, in a modal dialog.
+* No checksums, no duplicate detection, no encryption.

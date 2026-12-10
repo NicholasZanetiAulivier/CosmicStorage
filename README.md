@@ -22,6 +22,47 @@ forms a folder tree like Windows Explorer.
 | Download (double-click a file, right-click, or the toolbar arrow): several items, folders recursively, parts joined in order into a folder you choose; nothing on disk is overwritten | done |
 | Uploading folders by drag & drop, with their subfolders (merges into existing folders) | done |
 
+## Roadmap / feature ideas
+
+Not implemented yet. Roughly in order of value within each group; the first three under *Safety* are the suggested
+starting point.
+
+### Safety and data integrity
+
+1. **Client-side encryption.** Parts are stored in the chat as they are. Encrypting each part before upload (for example
+   AES-GCM with a key derived from a passphrase) would make the app safe for private data. This should be designed before
+   much data is stored: existing files can only be encrypted by uploading them again.
+2. **Checksums.** Store a SHA-256 per file at upload and verify it after download. Today a download is only checked
+   against the stored part sizes, so silent corruption would go unnoticed.
+3. **Real deletion and orphan cleanup.** Delete only removes the index entry; the messages stay in the chat. Use the Bot
+   API's `deleteMessage` for an optional "delete from Telegram too", a trash with purge, and a cleanup of the parts left
+   behind by cancelled or failed uploads.
+4. **Backup and restore.** The database is uploaded on quit, but there is no restore flow. Add a "Restore from Telegram
+   backup" action and periodic backups instead of only on a normal quit.
+
+### Transfers
+
+5. **Resume.** A cancelled or failed upload discards everything and a multi-GB file restarts from zero. Record the confirmed
+   parts and continue from the next one.
+6. **Queue and parallelism.** Transfers run one at a time in a modal dialog. A background queue with a small panel (several
+   files at once, pause and resume) would keep the explorer usable.
+7. **Duplicate detection.** With checksums, warn or skip when a file that is already stored is uploaded again.
+
+### Explorer
+
+8. **Search filters.** Search is a name regex only. Add filters for type, size and date, and saved searches.
+9. **Preview and open.** Double-click always downloads. Preview images and text, or download to a temporary folder and open.
+10. **Properties and storage view.** A properties dialog (total size, part count, upload date) and a usage summary by folder
+    or type.
+11. **Undo and trash.** Moves and deletes are immediate. A trash folder with restore would make mistakes recoverable.
+12. **Export.** Export a folder's index as JSON, or a manifest, so the data can be rebuilt without the app.
+
+### Smaller things
+
+* Remember column widths, window size and the last sort order between runs.
+* Drag files out of the explorer into the OS file manager to download them.
+* Automatically retry transient failures a couple of times before they are put on the failed list.
+
 ## Requirements
 
 * Python 3.10+
