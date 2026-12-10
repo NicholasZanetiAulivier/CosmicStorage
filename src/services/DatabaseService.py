@@ -420,6 +420,26 @@ class DatabaseManager:
         """
         return self._transfer(nodeIds, targetId, copy=True)
 
+    def topLevelNodes(self, nodeIds: list[int]) -> list[dict]:
+        """The existing nodes among `nodeIds`, without those lying inside another one of them (a selected folder
+        already takes its contents along)."""
+        nodes = [n for n in map(self.getNode, dict.fromkeys(nodeIds)) if n is not None]
+        return [n for n in nodes
+                if not any(o["id"] not in (n["id"], self.ROOT_ID) and self.isSameOrDescendant(n["id"], o["id"])
+                           for o in nodes)]
+
+    def deleteNodes(self, nodeIds: list[int]) -> int:
+        """Delete files and directories (with everything inside) from the index, all in one transaction.
+        Returns how many of the given top-level items were deleted. The root is never deleted.
+
+        Only the database rows go (file_parts follow by ON DELETE CASCADE). The messages stay in the Telegram chat."""
+        with self.transaction() as con:
+            nodes = [n for n in self.topLevelNodes(nodeIds) if n["id"] != self.ROOT_ID]
+            for node in nodes:
+                log.info("Deleting %s", self.getPath(node["id"]))
+                con.execute("DELETE FROM nodes WHERE id = ?", [node["id"]])
+        return len(nodes)
+
     def _transfer(self, nodeIds: list[int], targetId: int, copy: bool) -> MoveResult:
         verb = "copied" if copy else "moved"
         with self.transaction() as con:
@@ -427,11 +447,7 @@ class DatabaseManager:
             if target is None or not target["is_directory"]:
                 raise MoveBlocked("The destination is not a folder.")
             result = MoveResult()
-            #An item inside another selected folder goes along with that folder, not a second time on its own
-            nodes = [n for n in map(self.getNode, dict.fromkeys(nodeIds)) if n is not None]
-            nodes = [n for n in nodes
-                     if not any(o["id"] != n["id"] and self.isSameOrDescendant(n["id"], o["id"]) for o in nodes
-                                if o["id"] != self.ROOT_ID)]
+            nodes = self.topLevelNodes(nodeIds)
             #Read everything to be copied BEFORE writing, so a copy never picks up the copies being made
             snapshots = {n["id"]: self._snapshot(n) for n in nodes} if copy else {}
             for node in nodes:

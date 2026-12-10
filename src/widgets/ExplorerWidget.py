@@ -59,11 +59,14 @@ start-up screen again. It is disabled while an upload runs.
 
 On quit (Application.aboutToQuit) backupDatabase() uploads db.sqlite3 to the chat, if Telegram was connected.
 
-Delete / download are not wired to the UI yet (the database
-layer already supports them: createDirectory, getPath, getParts, ...).
+DELETE (Del or right-click, multi-selection): a dialog lists everything that will go, then the index entries are
+removed. The messages stay in the Telegram chat.
+
+Download is not wired to the UI yet.
 """
 from PySide6.QtWidgets import (QWidget, QLineEdit, QPushButton, QLabel, QFileDialog, QTableWidgetItem, QTableWidget, QAbstractItemView,
-                               QInputDialog, QMessageBox, QMenu, QStyle, QApplication)
+                               QInputDialog, QMessageBox, QMenu, QStyle, QApplication,
+                               QDialog, QDialogButtonBox, QTreeWidget, QTreeWidgetItem, QVBoxLayout)
 import sqlite3
 from PySide6.QtCore import Qt, Slot, QRunnable, QThreadPool, QObject, QEvent, Signal, QTimer
 from PySide6.QtGui import QPalette, QIcon, QDragEnterEvent, QDragMoveEvent, QDragLeaveEvent, QDropEvent, QKeySequence, QShortcut, QDrag, QBrush
@@ -462,8 +465,8 @@ class ExplorerWidget:
         #giving a deleted node's id to a new one.
         self.clipboard: tuple[bool, list[tuple[int, str]]] | None = None
         for keys, action in ((QKeySequence.StandardKey.Cut, self.handleCut), (QKeySequence.StandardKey.Copy, self.handleCopy),
-                             (QKeySequence.StandardKey.Paste, self.handlePaste)):
-            QShortcut(QKeySequence(keys), self.page, activated=action)     #text boxes still get their own Ctrl+X/C/V
+                             (QKeySequence.StandardKey.Paste, self.handlePaste), (QKeySequence.StandardKey.Delete, self.handleDelete)):
+            QShortcut(QKeySequence(keys), self.page, activated=action)     #text boxes still get their own Ctrl+X/C/V and Del
         self.rowDragFilter = CallbackFilter(self.viewportEvent, self.page)     #keep a reference
         self.table.viewport().installEventFilter(self.rowDragFilter)
         #(old comment, still true for the page:) the table must not accept drops itself (it would reject file URLs
@@ -852,6 +855,71 @@ class ExplorerWidget:
                 if item is not None:
                     item.setData(Qt.ItemDataRole.ForegroundRole, brush)
 
+    # ---- delete -----------------------------------------------------------------------------------
+
+    @Slot()
+    def handleDelete(self):
+        """Del / right-click: delete the selected files and folders after the user confirmed."""
+        if self.uploading or self.renamingId is not None:
+            return
+        db = ExplorerWidget.db
+        nodes = db.topLevelNodes(self._selectedIds())
+        if not nodes or not self.confirmDelete(nodes):
+            return
+        try:
+            db.deleteNodes([n["id"] for n in nodes])
+        except Exception as e:
+            log.exception("Delete failed")
+            QMessageBox.warning(self.page, "Delete", f"Could not delete ({type(e).__name__}). Nothing was deleted.")
+        if db.getNode(self.currentParent) is None:      #deleted from search results while viewing a folder inside it
+            self.currentParent = DatabaseManager.ROOT_ID
+        self.loadFileList()
+
+    def confirmDelete(self, nodes: list[dict]) -> bool:
+        """"Are you sure?" dialog listing everything that will go, folder contents included. Cancel is the default."""
+        dialog = QDialog(self.page)
+        dialog.setWindowTitle("Confirm delete")
+        dialog.resize(480, 380)
+        tree = QTreeWidget()
+        tree.setHeaderLabels(["Name", "Size"])
+        tree.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        files = folders = 0
+
+        def add(parent, node, label):
+            nonlocal files, folders
+            isDir = bool(node["is_directory"])
+            item = QTreeWidgetItem(parent, [label, "" if isDir else formatSize(node["size_bytes"])])
+            item.setIcon(0, self.folderIcon if isDir else self.fileIcon)
+            if not isDir:
+                files += 1
+                return
+            folders += 1
+            for child in ExplorerWidget.db.listChildren(node["id"]):
+                add(item, child, child["name"])
+
+        for node in nodes:
+            add(tree, node, ExplorerWidget.db.getPath(node["id"]))     #full path: search results come from anywhere
+        tree.expandAll()
+        tree.resizeColumnToContents(0)
+
+        question = QLabel(f"Are you sure you want to delete {files} file(s) and {folders} folder(s)?")
+        note = QLabel("This cannot be undone. They are removed from PyStore only: "
+                      "the uploaded data stays in the Telegram chat.")
+        note.setWordWrap(True)
+        buttons = QDialogButtonBox()
+        buttons.addButton("Delete", QDialogButtonBox.ButtonRole.AcceptRole).setAutoDefault(False)
+        cancel = buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
+        cancel.setDefault(True)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout = QVBoxLayout(dialog)
+        for widget in (question, tree, note, buttons):
+            layout.addWidget(widget)
+        cancel.setFocus()
+        confirmed = dialog.exec() == QDialog.DialogCode.Accepted
+        dialog.deleteLater()
+        return confirmed
+
     def moveInto(self, nodeIds: list[int], targetId: int):
         """Drag & drop: move the dragged nodes into the folder `targetId`."""
         if not self.uploading:
@@ -982,7 +1050,7 @@ class ExplorerWidget:
 
     @Slot(object)
     def showContextMenu(self, pos):
-        """Right-click in the table: Open, Rename, Cut, Copy, Paste, Up, New folder, Upload files.
+        """Right-click in the table: Open, Rename, Cut, Copy, Delete, Paste, Up, New folder, Upload files.
         Right-clicking a selected row keeps the whole selection, so Cut/Copy act on all of it."""
         #For a scroll area (QTableWidget) `pos` is relative to the VIEWPORT, which starts below the header row.
         #Mapping it through the table itself would shift it down by the header height and pick the row above.
@@ -1011,6 +1079,7 @@ class ExplorerWidget:
                 menu.addSeparator()
             add("Cut", self.handleCut, QKeySequence.StandardKey.Cut)
             add("Copy", self.handleCopy, QKeySequence.StandardKey.Copy)
+            add("Delete", self.handleDelete, QKeySequence.StandardKey.Delete)
         add("Paste", lambda: self.handlePaste(), QKeySequence.StandardKey.Paste, self.clipboard is not None)
         if folderId is not None:
             add("Paste into folder", lambda: self.handlePaste(folderId), enabled=self.clipboard is not None)
