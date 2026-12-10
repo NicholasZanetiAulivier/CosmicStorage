@@ -124,6 +124,7 @@ class UploadProgressDialog(QObject):
         self.cancelButton.setEnabled(True)
 
         s = worker.signals
+        s.scanned.connect(self.onScanned)
         s.fileStarted.connect(self.onFileStarted)
         s.fileProgress.connect(self.onFileProgress)
         s.fileWaiting.connect(self.onFileWaiting)
@@ -168,6 +169,13 @@ class UploadProgressDialog(QObject):
         self.overallBar.setValue(min(self.processed, self.overallBar.maximum()))
         self.successLabel.setText(f"Uploaded: {self.uploaded}")
         self.failedLabel.setText(f"Failed: {self.failed}")
+
+    @Slot(int)
+    def onScanned(self, total: int):
+        """Dropped folders were opened: `total` is now the real number of files."""
+        self.total = total
+        self.overallBar.setRange(0, max(total, 1))
+        self._updateCounts()
 
     @Slot(int, int, str, object)
     def onFileStarted(self, number: int, total: int, name: str, size):
@@ -229,7 +237,7 @@ class UploadProgressDialog(QObject):
 
     @Slot(object)
     def onFinished(self, result):
-        """`result` is the worker's UploadResult: stored, failed, discarded, cancelled, error."""
+        """`result` is the worker's UploadResult: stored, folders, failed, discarded, cancelled, error."""
         self.running = False
         self._stopWaiting()
         self.uploaded = result.stored
@@ -248,11 +256,12 @@ class UploadProgressDialog(QObject):
             self.noteLabel.setText(f"Nothing was added to the database: {result.error}")
         elif result.failed:
             self.statusLabel.setText("Upload finished with errors")
-            self.noteLabel.setText(f"{result.stored} file(s) saved into {self.destination}. Some files could not be uploaded "
-                                   "(folders are not supported yet). See the log for details.")
+            self.noteLabel.setText(f"{result.stored} file(s) saved into {self.destination}. Some items could not be uploaded. "
+                                   "See the log for details.")
         else:
             self.statusLabel.setText("Upload complete")
-            self.noteLabel.setText(f"{result.stored} file(s) uploaded and saved into {self.destination}")
+            folders = f" in {result.folders} folder(s)" if result.folders else ""
+            self.noteLabel.setText(f"{result.stored} file(s){folders} uploaded and saved into {self.destination}")
             self.fileBar.setValue(FILE_BAR_STEPS)
             self.overallBar.setValue(self.overallBar.maximum())
 

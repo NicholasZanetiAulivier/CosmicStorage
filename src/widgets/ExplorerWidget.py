@@ -14,9 +14,9 @@ OVERVIEW
 UPLOAD FLOW  ("+" button or drag & drop)
   onFilesUpload(paths) -> ignored while an upload is running (self.uploading); otherwise the progress
     dialog opens (modal) and UploadWorker(paths, currentParent) starts on self.threadPool
-    for each file: stream one part (<= ~2 GB local, 20 MB cloud) -> TelegramManager.sendDocumentPart -> collect FilePart
+    folders are opened up first (UploadWorker._scan), then for each file: stream one part (<= ~2 GB local, 20 MB cloud) -> TelegramManager.sendDocumentPart -> collect FilePart
                    (progress signals feed the dialog's two bars; Cancel aborts the stream)
-    after ALL files are on Telegram: DatabaseManager.addFiles() stores the whole batch in ONE transaction.
+    after ALL files are on Telegram: DatabaseManager.addTree() stores folders and files in ONE transaction.
     If the user cancels, nothing is written, not even the files that were already uploaded.
     when the worker ends it emits `finished` -> the dialog shows the summary -> loadFileList() refreshes the table;
     when the user closes the dialog, uploading is allowed again
@@ -34,13 +34,17 @@ PATH BOX: it is editable. Type a path and press Enter to jump there: '/Photos/20
 MOVE (drag & drop inside the table): drag one or more selected rows onto a FOLDER row to move them there. The folder
   under the cursor is highlighted; dropping anywhere else does nothing. Rules (DatabaseManager.moveNodes):
     * a file whose name already exists in the destination gets ' (2)', ' (3)' ... like an upload;
-    * a folder is never renamed: if the destination already has something with that name that folder is blocked;
+    * a folder merges into a folder of the same name; if a FILE has that name the folder gets ' (2)';
     * a folder cannot be moved into itself or one of its own subfolders (blocked);
     * an item already inside the destination is left alone.
   Items are judged one by one: the allowed ones move, the blocked ones stay, and one message lists what was not moved and why.
   Qt's built-in item drag is switched off (NoDragDrop; it would clear the source cells on a "move"); the drag is started
   here with a QDrag carrying the node ids as JSON in the custom mime type RowDragMime. Files dragged in from the OS
   still upload (EventFilter), also when dropped on the table.
+
+CUT / COPY / PASTE (Ctrl+X / Ctrl+C / Ctrl+V or right-click; works on a multi-selection): Paste goes into the folder
+  being viewed, "Paste into folder" into the right-clicked one. Cut + paste follows the MOVE rules; copy + paste is the
+  same but duplicates (nothing is re-uploaded). The clipboard is the app's own, not the system's.
 
 RENAME: select a row, then F2 or right-click -> "Rename" edits the Name cell in place (Enter saves, Esc or clicking away
   with no change cancels). The same name rules as for new folders apply; a clash with another entry in that folder
@@ -62,9 +66,10 @@ from PySide6.QtWidgets import (QWidget, QLineEdit, QPushButton, QLabel, QFileDia
                                QInputDialog, QMessageBox, QMenu, QStyle, QApplication)
 import sqlite3
 from PySide6.QtCore import Qt, Slot, QRunnable, QThreadPool, QObject, QEvent, Signal, QTimer
-from PySide6.QtGui import QIcon, QDragEnterEvent, QDragMoveEvent, QDragLeaveEvent, QDropEvent, QKeySequence, QShortcut, QDrag, QBrush
-from PySide6.QtCore import QMimeData, QPoint
+from PySide6.QtGui import QPalette, QIcon, QDragEnterEvent, QDragMoveEvent, QDragLeaveEvent, QDropEvent, QKeySequence, QShortcut, QDrag, QBrush
+from PySide6.QtCore import QMimeData, QPoint, QItemSelectionModel
 import json
+import os
 from core.signals import Signals
 from core.logger import getLogger
 from core.config import localModeEnabled
@@ -138,7 +143,8 @@ class UploadCancelled(Exception):
 class UploadResult:
     """Final outcome of one UploadWorker run."""
     stored: int = 0             #files written to the database
-    failed: int = 0             #files that could not be uploaded (errors, folders, ...)
+    failed: int = 0             #files/folders that could not be read or uploaded
+    folders: int = 0            #uploaded folders now in the database (new or merged)
     discarded: int = 0          #files fully uploaded but dropped because the batch was cancelled
     cancelled: bool = False
     error: str | None = None    #set when the database write failed or the worker crashed
@@ -153,6 +159,7 @@ class WorkerSignals(QObject):
     fileProgress : Signal = Signal(object, object)          #bytes of this file that Telegram/the network really took, size of this file
     fileWaiting : Signal = Signal(object, object, int, int) #local mode: a part is with the Bot API server (confirmed bytes, size, part, partCount)
     fileDone : Signal = Signal(int, bool)                   #number, uploaded OK?
+    scanned : Signal = Signal(int)                          #number of files found once dropped folders were opened
     committing : Signal = Signal()                          #all files are on Telegram, writing to the database now
     finished : Signal = Signal(object)                      #UploadResult; always emitted exactly once
 
@@ -161,7 +168,9 @@ class UploadWorker(QRunnable):
     """Uploads files to Telegram and registers them in the database. Runs on a QThreadPool thread.
 
     Parts are <= TelegramManager.maxPartSize bytes: ~2 GB with the local Bot API server, 20 MB in cloud mode.
-    Folders are skipped (not supported yet) and counted as failed. If one file fails the error is
+    A folder is uploaded with everything in it (see _scan); the same folder tree is created in the database,
+    merging with folders that already exist.
+    Links to folders inside it are not followed. If one file fails the error is
     logged and the remaining files are still attempted.
 
     The database is only touched AFTER every file is on Telegram, in one transaction. So cancel()
@@ -214,27 +223,34 @@ class UploadWorker(QRunnable):
         destination = db.getPath(self.parentId)
         uploadLog.info("Upload started: %d item(s) -> %s", len(self.files), destination)
 
-        pending: list[tuple[str, str | None, list[FilePart]]] = []     #(name, mime, parts) of files that are on Telegram
-        for number, file in enumerate(self.files, 1):
+        folders, files, unreadable = self._scan(self.files)
+        total = len(files) + unreadable
+        self.signals.scanned.emit(total)
+        for number in range(1, unreadable + 1):
+            result.failed += 1
+            self.signals.fileDone.emit(number, False)
+
+        #(folder it goes into, name, mime, parts) of files that are on Telegram
+        pending: list[tuple[tuple, str, str | None, list[FilePart]]] = []
+        for number, (folder, path) in enumerate(files, unreadable + 1):
             if self._cancel.is_set():
                 break
-            path = Path(file)
             if not path.is_file():
-                uploadLog.warning("[%d/%d] Skipped %s: not a regular file (folders are not supported yet)", number, len(self.files), path.name)
+                uploadLog.warning("[%d/%d] Skipped %s: not a regular file", number, total, path.name)
                 result.failed += 1
                 self.signals.fileDone.emit(number, False)
                 continue
             try:
-                parts = self._uploadOne(tg, path, number)
+                parts = self._uploadOne(tg, path, number, total)
             except Exception as e:
                 if self._cancel.is_set():       #includes UploadCancelled and errors caused by the aborted stream
                     break
                 #Parts already sent stay on Telegram but nothing is written to the database
-                uploadLog.exception("[%d/%d] Upload FAILED for %s", number, len(self.files), path.name)
+                uploadLog.exception("[%d/%d] Upload FAILED for %s", number, total, path.name)
                 result.failed += 1
                 self.signals.fileDone.emit(number, False)
                 continue
-            pending.append((path.name, mimetypes.guess_type(path.name)[0], parts))
+            pending.append((folder, path.name, mimetypes.guess_type(path.name)[0], parts))
             self.signals.fileDone.emit(number, True)
 
         if self._cancel.is_set():
@@ -243,16 +259,49 @@ class UploadWorker(QRunnable):
             uploadLog.info("Upload cancelled: %d uploaded file(s) discarded, nothing written to the database", len(pending))
             return
 
-        if pending:
+        if pending or folders:
             self.signals.committing.emit()
             try:
-                ids = db.addFiles(self.parentId, pending)
-                result.stored = len(ids)
-                uploadLog.info("Stored %d file(s) in %s", len(ids), destination)
+                ids = db.addTree(self.parentId, folders, pending)
+                result.stored, result.folders = len(ids), len(folders)
+                uploadLog.info("Stored %d file(s) and %d folder(s) in %s", len(ids), len(folders), destination)
             except Exception as e:
                 uploadLog.exception("Writing the uploaded files to the database FAILED")
                 result.failed += len(pending)
                 result.error = f"could not save to the database ({type(e).__name__})"
+
+    def _scan(self, paths: list[str]) -> tuple[list[tuple], list[tuple[tuple, Path]], int]:
+        """Open up the dropped folders. Returns (folders, files, unreadable).
+
+        A folder is a tuple of keys leading to it from the destination, e.g. ((0, "Photos"), "2024"); parents come
+        before children. The number in the first key keeps two dropped folders with the same name apart.
+        `files` is a list of (folder, local path), where folder () is the destination itself.
+        `unreadable` counts folders that could not be listed.
+        """
+        folders: list[tuple] = []
+        files: list[tuple[tuple, Path]] = []
+        unreadable = 0
+
+        def onError(e: OSError):
+            nonlocal unreadable
+            unreadable += 1
+            uploadLog.warning("Could not read folder %s (%s)", e.filename, type(e).__name__)
+
+        for index, entry in enumerate(paths):
+            top = Path(entry)
+            if not top.is_dir():
+                files.append(((), top))
+                continue
+            topKey = ((index, top.name or "Folder"),)
+            for current, subfolders, names in os.walk(top, onerror=onError):     #does not follow links to folders
+                if self._cancel.is_set():
+                    break
+                here = Path(current)
+                key = topKey + here.relative_to(top).parts
+                folders.append(key)
+                subfolders[:] = sorted(d for d in subfolders if not (here / d).is_symlink())
+                files.extend((key, here / name) for name in sorted(names))
+        return folders, files, unreadable
 
     def _report(self, sent: int, total: int, force: bool = False):
         now = perf_counter()
@@ -260,7 +309,7 @@ class UploadWorker(QRunnable):
             self._lastEmit = now
             self.signals.fileProgress.emit(sent, total)
 
-    def _uploadOne(self, tg: TelegramManager, path: Path, number: int) -> list[FilePart]:
+    def _uploadOne(self, tg: TelegramManager, path: Path, number: int, fileCount: int) -> list[FilePart]:
         """Upload one file part by part and return its parts. The caller registers them in the database.
 
         Raises UploadCancelled (from inside the stream) if cancel() was called.
@@ -268,11 +317,11 @@ class UploadWorker(QRunnable):
         total = path.stat().st_size
         partSize = tg.maxPartSize
         partCount = ceil(total / partSize)
-        label = f"[{number}/{len(self.files)}] {path.name}"
+        label = f"[{number}/{fileCount}] {path.name}"
         uploadLog.info("%s: %s in %d part(s)", label, formatSize(total), partCount)
         if total == 0:
             uploadLog.warning("%s: file is empty, it will be registered without any parts", label)
-        self.signals.fileStarted.emit(number, len(self.files), path.name, total)
+        self.signals.fileStarted.emit(number, fileCount, path.name, total)
         self._report(0, total, force=True)
 
         #Honest progress: with the LOCAL Bot API server the bytes reach it over 127.0.0.1 in a blink,
@@ -407,7 +456,14 @@ class ExplorerWidget:
         self.table.viewport().setAcceptDrops(True)
         self.dragStart: QPoint | None = None    #where the left button went down (viewport coordinates) while it may become a drag
         self.dragRow = -1                       #the row that was pressed
+        self.pressedRows: list[int] = []        #rows that were selected before that press changed the selection
         self.dropRow = -1                       #folder row currently highlighted as the drop target
+        #Cut/copy waiting to be pasted: (is cut, [(node id, created_at)]). created_at guards against SQLite
+        #giving a deleted node's id to a new one.
+        self.clipboard: tuple[bool, list[tuple[int, str]]] | None = None
+        for keys, action in ((QKeySequence.StandardKey.Cut, self.handleCut), (QKeySequence.StandardKey.Copy, self.handleCopy),
+                             (QKeySequence.StandardKey.Paste, self.handlePaste)):
+            QShortcut(QKeySequence(keys), self.page, activated=action)     #text boxes still get their own Ctrl+X/C/V
         self.rowDragFilter = CallbackFilter(self.viewportEvent, self.page)     #keep a reference
         self.table.viewport().installEventFilter(self.rowDragFilter)
         #(old comment, still true for the page:) the table must not accept drops itself (it would reject file URLs
@@ -517,6 +573,7 @@ class ExplorerWidget:
 
         self.table.resizeColumnsToContents()
         self.table.resizeRowsToContents()
+        self._markCut()
 
     def show(self):
         """Called by Application after the start-up screen. Blocks (up to ~10 s) until Telegram answers."""
@@ -638,17 +695,20 @@ class ExplorerWidget:
             item = self.table.itemAt(pos)
             ok = event.button() == Qt.MouseButton.LeftButton and item is not None
             self.dragStart, self.dragRow = (pos, item.row()) if ok else (None, -1)
+            self.pressedRows = sorted({i.row() for i in self.table.selectedItems()})    #the table has not seen the press yet
             return False                    #the table still does its normal selection
         if t == QEvent.Type.MouseButtonRelease:
             self.dragStart = None
             return False
         if t == QEvent.Type.MouseMove:
-            if self.dragStart is not None and event.buttons() & Qt.MouseButton.LeftButton and \
-                    (event.position().toPoint() - self.dragStart).manhattanLength() >= QApplication.startDragDistance():
+            if self.dragStart is None or not event.buttons() & Qt.MouseButton.LeftButton:
+                return False
+            if (event.position().toPoint() - self.dragStart).manhattanLength() >= QApplication.startDragDistance():
                 self.dragStart = None
                 self.startRowDrag()
-                return True
-            return False
+            #Consume EVERY move of a pressed row, also the ones below the drag distance: the table would treat them
+            #as drag-selecting and replace a Ctrl/Shift multi-selection with the rows under the cursor.
+            return True
         if t in (QEvent.Type.DragEnter, QEvent.Type.DragMove) and event.mimeData().hasFormat(RowDragMime):
             event.setDropAction(Qt.DropAction.MoveAction)
             if t == QEvent.Type.DragEnter:
@@ -712,9 +772,17 @@ class ExplorerWidget:
         """The mouse moved far enough with the button down on a row: drag the selected rows (or just the pressed one)."""
         if self.uploading or self.renamingId is not None:
             return
-        rows = sorted({i.row() for i in self.table.selectedItems()})
-        if self.dragRow not in rows:
-            rows = [self.dragRow]
+        if self.dragRow in self.pressedRows:
+            #Grabbed a selected row: drag everything that was selected, even if Ctrl/Shift was still held
+            #and the press itself deselected some of it. Put the highlight back to match.
+            rows = self.pressedRows
+            flags = QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows
+            for r in rows:
+                self.table.selectionModel().select(self.table.model().index(r, 0), flags)
+        else:
+            rows = sorted({i.row() for i in self.table.selectedItems()})
+            if self.dragRow not in rows:
+                rows = [self.dragRow]
         ids = [i for i in (self._nodeIdAt(r) for r in rows) if i is not None]
         if not ids:
             return
@@ -729,36 +797,97 @@ class ExplorerWidget:
         drag.exec(Qt.DropAction.MoveAction)
         self._highlightDropRow(-1)
 
-    def moveInto(self, nodeIds: list[int], targetId: int):
-        """Move the dragged nodes into the folder `targetId` (see DatabaseManager.moveNodes for the rules).
-        Allowed items move even if others are blocked; a message appears only when something was renamed or not moved."""
-        if self.uploading:
+    # ---- cut / copy / paste -----------------------------------------------------------------------
+
+    def _selectedIds(self) -> list[int]:
+        rows = sorted({i.row() for i in self.table.selectedItems()})
+        return [i for i in map(self._nodeIdAt, rows) if i is not None]
+
+    def _setClipboard(self, cut: bool):
+        if self.uploading or self.renamingId is not None:
             return
+        nodes = [ExplorerWidget.db.getNode(i) for i in self._selectedIds()]
+        entries = [(n["id"], n["created_at"]) for n in nodes if n]
+        if not entries:
+            return
+        self.clipboard = (cut, entries)
+        self._markCut()
+        log.info("%s %d item(s)", "Cut" if cut else "Copied", len(entries))
+
+    @Slot()
+    def handleCut(self):
+        self._setClipboard(True)
+
+    @Slot()
+    def handleCopy(self):
+        self._setClipboard(False)
+
+    @Slot()
+    def handlePaste(self, targetId: int | None = None):
+        """Paste into `targetId`, by default the folder being viewed. A cut is used up once something moved;
+        a copy can be pasted again and again."""
+        if self.uploading or self.renamingId is not None or self.clipboard is None:
+            return
+        cut, entries = self.clipboard
+        ids = [i for i, created in entries if (ExplorerWidget.db.getNode(i) or {}).get("created_at") == created]
+        if not ids:
+            self.clipboard = None
+            return
+        if targetId is None:
+            targetId = self.currentParent
+            self.searchEdit.clear()     #show the folder that is pasted into, not the search results
+        result = self._transfer(ids, targetId, copy=not cut)
+        if cut and result is not None and result.moved:
+            self.clipboard = None
+            self._markCut()
+
+    def _markCut(self):
+        """Grey out the rows that are cut and waiting to be pasted."""
+        cut = {i for i, _ in self.clipboard[1]} if self.clipboard and self.clipboard[0] else set()
+        grey = QBrush(self.table.palette().color(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text))
+        for row in range(self.table.rowCount()):
+            brush = grey if self._nodeIdAt(row) in cut else None
+            for col in range(self.table.columnCount()):
+                item = self.table.item(row, col)
+                if item is not None:
+                    item.setData(Qt.ItemDataRole.ForegroundRole, brush)
+
+    def moveInto(self, nodeIds: list[int], targetId: int):
+        """Drag & drop: move the dragged nodes into the folder `targetId`."""
+        if not self.uploading:
+            self._transfer(nodeIds, targetId, copy=False)
+
+    def _transfer(self, nodeIds: list[int], targetId: int, copy: bool):
+        """Move or copy nodes into `targetId` (see DatabaseManager.moveNodes / copyNodes for the rules) and redraw.
+        Returns the MoveResult, or None if nothing could be done. A message appears when something was not
+        moved/copied, or a move had to rename something."""
+        title, verb = ("Copy", "copied") if copy else ("Move", "moved")
         try:
-            result = ExplorerWidget.db.moveNodes(nodeIds, targetId)
+            result = (ExplorerWidget.db.copyNodes if copy else ExplorerWidget.db.moveNodes)(nodeIds, targetId)
         except MoveBlocked as e:
-            log.warning("Move blocked: %s", e)
-            QMessageBox.warning(self.page, "Move", str(e))
+            log.warning("%s blocked: %s", title, e)
+            QMessageBox.warning(self.page, title, str(e))
             return
         except Exception as e:
-            log.exception("Move failed")
-            QMessageBox.warning(self.page, "Move", f"Could not move the items ({type(e).__name__}).")
+            log.exception("%s failed", title)
+            QMessageBox.warning(self.page, title, f"The items could not be {verb} ({type(e).__name__}).")
             return
         self.loadFileList()
-        if not result.renamed and not result.blocked:
-            return
-        where = ExplorerWidget.db.getPath(targetId)
+        renamed = [] if copy else result.renamed       #a copy getting ' (2)' is expected, no need to say so
+        if not renamed and not result.blocked:
+            return result
         parts = []
         if result.moved:
-            parts.append(f"Moved {result.moved} item(s) to {where}.")
-        if result.renamed:
-            parts.append("Renamed because the name was already used there:\n" + "\n".join(f"  {old}  ->  {new}" for old, new in result.renamed))
+            parts.append(f"{verb.capitalize()} {result.moved} item(s) to {ExplorerWidget.db.getPath(targetId)}.")
+        if renamed:
+            parts.append("Renamed because the name was already used there:\n" + "\n".join(f"  {old}  ->  {new}" for old, new in renamed))
         if result.blocked:
-            parts.append("Not moved:\n" + "\n".join(f"  {name}: {reason}" for name, reason in result.blocked))
+            parts.append(f"Not {verb}:\n" + "\n".join(f"  {name}: {reason}" for name, reason in result.blocked))
         for line in result.blocked:
-            log.warning("Move blocked: %s: %s", *line)
+            log.warning("%s blocked: %s: %s", title, *line)
         box = QMessageBox.warning if result.blocked else QMessageBox.information
-        box(self.page, "Move", "\n\n".join(parts))
+        box(self.page, title, "\n\n".join(parts))
+        return result
 
     @staticmethod
     def checkName(parentId: int, name: str, excludeId: int | None = None) -> str | None:
@@ -853,23 +982,39 @@ class ExplorerWidget:
 
     @Slot(object)
     def showContextMenu(self, pos):
-        """Right-click in the table: Open (on a folder), Rename (on a row), Up, New folder, Upload files."""
+        """Right-click in the table: Open, Rename, Cut, Copy, Paste, Up, New folder, Upload files.
+        Right-clicking a selected row keeps the whole selection, so Cut/Copy act on all of it."""
         #For a scroll area (QTableWidget) `pos` is relative to the VIEWPORT, which starts below the header row.
         #Mapping it through the table itself would shift it down by the header height and pick the row above.
         globalPos = self.table.viewport().mapToGlobal(pos)
         item = self.table.itemAt(pos)
         menu = QMenu(self.table)
+        def add(text, slot, keys=None, enabled=True):
+            action = menu.addAction(text, slot)
+            if keys is not None:
+                action.setShortcut(QKeySequence(keys))
+            action.setEnabled(enabled and not self.uploading)
+
+        folderId = None
         if item is not None:
-            self.table.selectRow(item.row())        #the menu acts on the row that was right-clicked
-            self.table.setCurrentCell(item.row(), 0)
-            nodeId = item.data(Qt.ItemDataRole.UserRole)
-            node = ExplorerWidget.db.getNode(nodeId)
-            if node and node["is_directory"]:
-                menu.addAction("Open", lambda: self.openNode(nodeId))
-            rename = menu.addAction("Rename", self.startRename)
-            rename.setShortcut(QKeySequence(Qt.Key.Key_F2))
-            rename.setEnabled(not self.uploading)
-            menu.addSeparator()
+            if not item.isSelected():
+                self.table.selectRow(item.row())
+            self.table.selectionModel().setCurrentIndex(self.table.model().index(item.row(), 0),
+                                                        QItemSelectionModel.SelectionFlag.NoUpdate)
+            if len(self._selectedIds()) == 1:       #Open and Rename act on one item only
+                nodeId = item.data(Qt.ItemDataRole.UserRole)
+                node = ExplorerWidget.db.getNode(nodeId)
+                if node and node["is_directory"]:
+                    folderId = nodeId
+                    add("Open", lambda: self.openNode(nodeId))
+                add("Rename", self.startRename, Qt.Key.Key_F2)
+                menu.addSeparator()
+            add("Cut", self.handleCut, QKeySequence.StandardKey.Cut)
+            add("Copy", self.handleCopy, QKeySequence.StandardKey.Copy)
+        add("Paste", lambda: self.handlePaste(), QKeySequence.StandardKey.Paste, self.clipboard is not None)
+        if folderId is not None:
+            add("Paste into folder", lambda: self.handlePaste(folderId), enabled=self.clipboard is not None)
+        menu.addSeparator()
         up = menu.addAction("Up one folder", self.handleGoUp)
         up.setEnabled(self.currentParent != DatabaseManager.ROOT_ID)
         newFolder = menu.addAction("New folder", self.handleNewFolder)

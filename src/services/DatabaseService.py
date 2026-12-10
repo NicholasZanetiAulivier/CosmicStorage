@@ -52,8 +52,8 @@ class MoveBlocked(Exception):
 
 @dataclass
 class MoveResult:
-    """What moveNodes did."""
-    moved: int = 0                                          #nodes now in a different directory
+    """What moveNodes / copyNodes did."""
+    moved: int = 0                                          #selected items moved (or copied)
     unchanged: int = 0                                      #nodes that were already in the target directory (left alone)
     renamed: list[tuple[str, str]] = field(default_factory=list)   #(old name, new name) of files that got a ' (2)' suffix
     blocked: list[tuple[str, str]] = field(default_factory=list)   #(name, reason) of items that were NOT moved
@@ -379,63 +379,140 @@ class DatabaseManager:
             con.execute("UPDATE nodes SET name = ? WHERE id = ?", [newName, nodeId])
         log.info("Renamed %s to %s", oldPath, self.getPath(nodeId))
 
+    def _folderSlot(self, parentId: int, name: str) -> tuple[int | None, str]:
+        """Where a folder called `name` goes inside `parentId`: (id of the folder to merge into, its name), or
+        (None, free name) to create/move one. A FILE with that name cannot be merged into, so 'name (2)' is tried."""
+        candidate, n = name, 1
+        while True:
+            row = self.connection.execute(
+                "SELECT id, is_directory FROM nodes WHERE parent_id = ? AND name = ?", [parentId, candidate]
+            ).fetchone()
+            if row is None:
+                return None, candidate
+            if row["is_directory"]:
+                return row["id"], candidate
+            n += 1
+            candidate = f"{name} ({n})"
+
+    def _insertFolder(self, con, parentId: int, name: str) -> int:
+        return con.execute("INSERT INTO nodes (parent_id, name, is_directory) VALUES (?, ?, 1)", [parentId, name]).lastrowid
+
     def moveNodes(self, nodeIds: list[int], targetId: int) -> MoveResult:
-        """Move files and/or directories into the directory `targetId`. Each item is judged on its own:
-        the allowed ones are moved and the blocked ones are left where they are and listed in `result.blocked`.
+        """Move files and/or directories into the directory `targetId` (drag & drop, cut + paste).
 
         Rules per item:
-          * FILES whose name is already used in the target get a free ' (2)', ' (3)' ... name (same as an upload).
-          * DIRECTORIES keep their name. If the target already holds a file or directory with that name
-            (case-insensitive) that folder is blocked.
-          * A directory cannot be moved into itself or into one of its own subdirectories (blocked).
+          * A FILE whose name is already used there gets a free ' (2)', ' (3)' ... name.
+          * A DIRECTORY merges into a directory of the same name (its contents move there, by these same rules,
+            and the emptied directory is removed).
+          * A directory cannot be moved into itself or one of its own subdirectories (blocked).
           * A node that already lives in the target is left alone (counted in `unchanged`).
-          * An unexpected database error on one item blocks only that item (each item runs in its own savepoint).
-        Everything happens in one transaction. Only the rows of the moved nodes change: contents and parts go along.
+        Everything is one transaction; an unexpected database error blocks only the item it happened in.
         Raises MoveBlocked only when nothing can be moved at all (the target is not a folder).
         """
+        return self._transfer(nodeIds, targetId, copy=False)
+
+    def copyNodes(self, nodeIds: list[int], targetId: int) -> MoveResult:
+        """Copy files and/or directories into the directory `targetId` (copy + paste). Same naming and merging
+        rules as moveNodes, except that a directory pasted next to itself becomes 'name (2)'.
+
+        Nothing is re-uploaded: a copy's file_parts point at the SAME Telegram messages as the original.
+        (A future delete must not remove a message that another file_parts row still refers to.)
+        """
+        return self._transfer(nodeIds, targetId, copy=True)
+
+    def _transfer(self, nodeIds: list[int], targetId: int, copy: bool) -> MoveResult:
+        verb = "copied" if copy else "moved"
         with self.transaction() as con:
             target = self.getNode(targetId)
             if target is None or not target["is_directory"]:
                 raise MoveBlocked("The destination is not a folder.")
-            targetPath = self.getPath(targetId)
             result = MoveResult()
-            for nodeId in nodeIds:
-                node = self.getNode(nodeId)
-                if node is None:
-                    continue                                    #vanished since the drag started
-                name = node["name"]
+            #An item inside another selected folder goes along with that folder, not a second time on its own
+            nodes = [n for n in map(self.getNode, dict.fromkeys(nodeIds)) if n is not None]
+            nodes = [n for n in nodes
+                     if not any(o["id"] != n["id"] and self.isSameOrDescendant(n["id"], o["id"]) for o in nodes
+                                if o["id"] != self.ROOT_ID)]
+            #Read everything to be copied BEFORE writing, so a copy never picks up the copies being made
+            snapshots = {n["id"]: self._snapshot(n) for n in nodes} if copy else {}
+            for node in nodes:
+                nodeId, name = node["id"], node["name"]
                 if nodeId == self.ROOT_ID:
-                    result.blocked.append(("/", "The root folder cannot be moved."))
+                    result.blocked.append(("/", f"The root folder cannot be {verb}."))
                     continue
-                if node["parent_id"] == targetId:
+                if not copy and node["parent_id"] == targetId:
                     result.unchanged += 1
                     continue
-                newName = name
-                if node["is_directory"]:
-                    if self.isSameOrDescendant(targetId, nodeId):
-                        result.blocked.append((name, "A folder cannot be moved into itself or one of its own subfolders."))
-                        continue
-                    if self.nameExists(targetId, name):
-                        result.blocked.append((name, f"{targetPath} already contains a file or folder with this name."))
-                        continue
-                else:
-                    newName = self._uniqueName(targetId, name)
+                if node["is_directory"] and self.isSameOrDescendant(targetId, nodeId):
+                    result.blocked.append((name, f"A folder cannot be {verb} into itself or one of its own subfolders."))
+                    continue
                 oldPath = self.getPath(nodeId)
-                con.execute("SAVEPOINT move_one")
+                renamedBefore = len(result.renamed)
+                con.execute("SAVEPOINT transfer_one")
                 try:
-                    con.execute("UPDATE nodes SET parent_id = ?, name = ? WHERE id = ?", [targetId, newName, nodeId])
+                    if not copy:
+                        self._moveOne(con, node, targetId, result)
+                    elif node["is_directory"] and node["parent_id"] == targetId:
+                        free, n = name, 1
+                        while self.nameExists(targetId, free):
+                            n += 1
+                            free = f"{name} ({n})"
+                        self._copyOne(con, {**snapshots[nodeId], "name": free}, targetId, result)
+                    else:
+                        self._copyOne(con, snapshots[nodeId], targetId, result)
                 except sqlite3.Error as e:
-                    con.execute("ROLLBACK TO move_one")
-                    con.execute("RELEASE move_one")
-                    log.warning("Could not move %s: %s", oldPath, e)
+                    con.execute("ROLLBACK TO transfer_one")
+                    con.execute("RELEASE transfer_one")
+                    del result.renamed[renamedBefore:]
+                    log.warning("%s could not be %s: %s", oldPath, verb, e)
                     result.blocked.append((name, f"Database error ({type(e).__name__})."))
                     continue
-                con.execute("RELEASE move_one")
+                con.execute("RELEASE transfer_one")
                 result.moved += 1
-                if newName != name:
-                    result.renamed.append((name, newName))
-                log.info("Moved %s to %s", oldPath, self.getPath(nodeId))
+                log.info("%s %s into %s", verb.capitalize(), oldPath, self.getPath(targetId))
         return result
+
+    def _moveOne(self, con, node: dict, destId: int, result: MoveResult):
+        name = node["name"]
+        if node["is_directory"]:
+            existing, newName = self._folderSlot(destId, name)
+        else:
+            existing, newName = None, self._uniqueName(destId, name)
+        if existing is None:
+            con.execute("UPDATE nodes SET parent_id = ?, name = ? WHERE id = ?", [destId, newName, node["id"]])
+            if newName != name:
+                result.renamed.append((name, newName))
+            return
+        #Merge. The old folder may sit INSIDE the destination ('/A/A' moved to '/'), so free its name first:
+        #otherwise a child with the same name would collide with the very folder being emptied.
+        con.execute("UPDATE nodes SET name = ? WHERE id = ?", [f"\x01merging-{node['id']}", node["id"]])
+        for child in self.listChildren(node["id"]):
+            self._moveOne(con, child, existing, result)
+        if self.listChildren(node["id"]):       #deleting cascades, so never delete a folder that still has content
+            raise sqlite3.IntegrityError("folder not empty after merging")
+        con.execute("DELETE FROM nodes WHERE id = ?", [node["id"]])
+
+    def _snapshot(self, node: dict) -> dict:
+        """`node` plus everything below it ('children'), as it is now."""
+        children = [self._snapshot(c) for c in self.listChildren(node["id"])] if node["is_directory"] else []
+        return {**node, "children": children}
+
+    def _copyOne(self, con, node: dict, destId: int, result: MoveResult):
+        name = node["name"]
+        if node["is_directory"]:
+            existing, newName = self._folderSlot(destId, name)
+            newId = existing or self._insertFolder(con, destId, newName)
+            for child in node["children"]:
+                self._copyOne(con, child, newId, result)
+        else:
+            newName = self._uniqueName(destId, name)
+            newId = con.execute("INSERT INTO nodes (parent_id, name, is_directory, mime_type) VALUES (?, ?, 0, ?)",
+                                [destId, newName, node["mime_type"]]).lastrowid
+            con.execute(
+                "INSERT INTO file_parts (file_id, part_order, tg_file_id, tg_file_unique_id, tg_message_id, size_bytes) "
+                "SELECT ?, part_order, tg_file_id, tg_file_unique_id, tg_message_id, size_bytes "
+                "FROM file_parts WHERE file_id = ?", [newId, node["id"]])
+        if newName != name:
+            result.renamed.append((name, newName))
 
     def createDirectory(self, parentId: int, name: str) -> int:
         """Raises sqlite3.IntegrityError if the name is taken or invalid."""
@@ -469,6 +546,28 @@ class DatabaseManager:
             ids = [self._insertFile(con, parentId, name, mime, parts) for name, mime, parts in files]
         log.debug("Registered %d file(s) in one transaction", len(ids))
         return ids
+
+    def addTree(self, parentId: int, folders: list[tuple], files: list[tuple[tuple, str, str | None, list[FilePart]]]) -> list[int]:
+        """Like addFiles, but also creates folders, all in ONE transaction.
+
+        `folders` are tuples of keys leading from `parentId` to a folder, parents before children; the last key is
+        the folder's name, or (anything, name) for a top-level one. `files` is a list of (folder, name, mimeType, parts),
+        folder () meaning `parentId`. A folder that already exists (case-insensitive) is merged into; only files get
+        ' (2)' names. If a FILE has the folder's name, the folder uses 'name (2)'. Returns the new FILE ids.
+        """
+        with self.transaction() as con:
+            ids = {(): parentId}
+            for folder in folders:
+                last = folder[-1]
+                name = last[1] if isinstance(last, tuple) else last
+                name = name.replace("\\", "_")       #legal in a Linux file name, not in the database
+                parent = ids[folder[:-1]]
+                existing, name = self._folderSlot(parent, name)
+                ids[folder] = existing or self._insertFolder(con, parent, name)
+            fileIds = [self._insertFile(con, ids[folder], name.replace("\\", "_"), mime, parts)
+                       for folder, name, mime, parts in files]
+        log.debug("Registered %d file(s) across %d folder(s) in one transaction", len(fileIds), len(folders))
+        return fileIds
 
     def _insertFile(self, con, parentId: int, name: str, mimeType: str | None, parts: list[FilePart]) -> int:
         """The INSERTs behind addFile/addFiles. Must be called inside transaction()."""

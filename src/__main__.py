@@ -7,7 +7,7 @@ HOW IT WORKS
             On quit, a copy of db.sqlite3 is also uploaded to the chat as a backup (ExplorerWidget.backupDatabase).
   Explorer: files and folders form a tree (like Windows Explorer) stored in SQLite.
             Implemented: folder/file icons, opening folders (double-click / Enter), up button (blocked at the root),
-            path box (editable), new folder (button, Ctrl+Shift+N, right-click), rename (F2 / right-click), move by drag & drop onto a folder row, regex search, upload into the folder being viewed
+            path box (editable), new folder (button, Ctrl+Shift+N, right-click), rename (F2 / right-click), move by drag & drop onto a folder row, cut/copy/paste, regex search, upload into the folder being viewed
             ("+" button / drag & drop) with a progress dialog that names the destination folder.
             Not wired to the UI yet: delete, download (the database layer and
             TelegramManager.downloadFile already support parts of it).
