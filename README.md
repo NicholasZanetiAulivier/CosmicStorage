@@ -10,12 +10,13 @@ forms a folder tree like Windows Explorer.
 |---|---|
 | Start-up screen (bot token, chat id, optional API ID/Hash) | done |
 | File list with folder / file icons, regex search over names (type in the search box, press Enter) | done |
-| Open a folder (double-click or Enter), go up (up button or Alt+Up, disabled in the root); the path box shows where you are | done |
+| Open a folder (double-click or Enter), go up (up button or Alt+Up, disabled in the root); the path box shows where you are and is editable: type a path (`/Photos/2024`, `Photos`, `..`) and press Enter to jump there | done |
 | New folder in the current folder: toolbar button, **Ctrl+Shift+N** or right-click in the table | done |
+| Rename a file or folder: select it, press **F2** or right-click -> Rename; edited in place (Enter saves, Esc cancels) | done |
 | Upload via **+** button or drag & drop into the folder you are viewing, with progress dialog (names the destination folder) and Cancel | done |
 | Large files: up to ~2 GB per part with the local Bot API server, 20 MB parts with the hosted API | done |
 | Database backup uploaded to the chat on quit | done |
-| Rename, move, delete, **download** | not in the UI yet (database layer and `TelegramManager.downloadFile` exist) |
+| Move, delete, **download** | not in the UI yet (database layer and `TelegramManager.downloadFile` exist) |
 | Uploading folders | not supported (skipped and counted as failed) |
 
 ## Requirements

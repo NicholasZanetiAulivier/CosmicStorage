@@ -26,6 +26,14 @@ NAVIGATION
   the folder being viewed ('/Photos/2024'). Opening a folder clears the search box.
   Uploads (+ button, drag & drop) always go into the folder being viewed; the progress dialog names it.
 
+PATH BOX: it is editable. Type a path and press Enter to jump there: '/Photos/2024' (absolute), 'Photos' (relative to the
+  folder being viewed), '..' (up); '/' and '\\' both work and names are case-insensitive. A path that does not exist, or that
+  points at a file, shows a message and the box returns to the current path. Escape also restores it.
+
+RENAME: select a row, then F2 or right-click -> "Rename" edits the Name cell in place (Enter saves, Esc or clicking away
+  with no change cancels). The same name rules as for new folders apply; a clash with another entry in that folder
+  (case-insensitive) is refused with a message. Only the name changes: contents and Telegram parts are untouched.
+
 NEW FOLDER  (current folder): the toolbar button, Ctrl+Shift+N, or right-click in the table -> "New folder".
   Names are checked (not empty, no / or \\, not '.'/'..', not already used in that folder, case-insensitive).
 
@@ -35,12 +43,13 @@ start-up screen again. It is disabled while an upload runs.
 
 On quit (Application.aboutToQuit) backupDatabase() uploads db.sqlite3 to the chat, if Telegram was connected.
 
-Rename / delete / move / download are not wired to the UI yet (the database
+Delete / move / download are not wired to the UI yet (the database
 layer already supports them: createDirectory, getPath, getParts, ...).
 """
 from PySide6.QtWidgets import (QWidget, QLineEdit, QPushButton, QLabel, QFileDialog, QTableWidgetItem, QTableWidget, QAbstractItemView,
                                QInputDialog, QMessageBox, QMenu, QStyle, QApplication)
-from PySide6.QtCore import Qt, Slot, QRunnable, QThreadPool, QObject, QEvent, Signal
+import sqlite3
+from PySide6.QtCore import Qt, Slot, QRunnable, QThreadPool, QObject, QEvent, Signal, QTimer
 from PySide6.QtGui import QIcon, QDragEnterEvent, QDragMoveEvent, QDragLeaveEvent, QDropEvent, QKeySequence, QShortcut
 from core.signals import Signals
 from core.logger import getLogger
@@ -328,16 +337,26 @@ class ExplorerWidget:
         self.searchEdit: QLineEdit = self.page.searchEdit
         self.threadPool = QThreadPool()     #runs UploadWorker instances
 
+        self.pathEdit.returnPressed.connect(self.handlePathEntered)    #the path box is editable: Enter navigates
+        self.pathEdit.setToolTip("Type a folder path and press Enter to go there (e.g. /Photos/2024, or .. for up). Esc restores the current path.")
+        QShortcut(QKeySequence(Qt.Key.Key_Escape), self.pathEdit, activated=self.restorePath).setContext(Qt.ShortcutContext.WidgetShortcut)
         self.searchEdit.returnPressed.connect(self.handleRefresh)       #Enter in the search box runs the search
 
         self.table : QTableWidget = self.page.table
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)    #double-click opens, it must not edit
         self.table.cellDoubleClicked.connect(self.handleOpenRow)
+        #In-place rename. Rows are not editable until F2/"Rename" makes the Name cell of ONE row editable (see startRename).
+        self.renamingId: int | None = None      #node id being renamed, None = not renaming
+        self.renameNewName: str | None = None  #text the user typed (set by onItemChanged)
+        self.table.itemChanged.connect(self.onItemChanged)
+        self.table.itemDelegate().closeEditor.connect(self.onEditorClosed)
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self.showContextMenu)
         #Keyboard shortcuts (the QShortcut objects are children of the page, so they live as long as it does)
         QShortcut(QKeySequence("Ctrl+Shift+N"), self.page, activated=self.handleNewFolder)
         QShortcut(QKeySequence("Alt+Up"), self.page, activated=self.handleGoUp)
+        renameShortcut = QShortcut(QKeySequence(Qt.Key.Key_F2), self.table, activated=self.startRename)
+        renameShortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
         for key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             shortcut = QShortcut(QKeySequence(key), self.table, activated=self.handleOpenSelected)
             shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
@@ -521,6 +540,35 @@ class ExplorerWidget:
         parent = node["parent_id"] if node and node["parent_id"] is not None else DatabaseManager.ROOT_ID
         self.navigateTo(parent, selectId=self.currentParent)
 
+    @Slot()
+    def restorePath(self):
+        """Put the path of the folder being viewed back into the path box (discards what was typed)."""
+        self.pathEdit.setText(ExplorerWidget.db.getPath(self.currentParent))
+
+    @Slot()
+    def handlePathEntered(self):
+        """Enter in the path box: go to the typed folder. On any problem the box shows the current path again."""
+        typed = self.pathEdit.text().strip()
+        if self.uploading or not typed:
+            self.restorePath()
+            return
+        db = ExplorerWidget.db
+        nodeId = db.resolvePath(typed, self.currentParent)
+        node = db.getNode(nodeId) if nodeId is not None else None
+        if node is None:
+            problem = f"The folder '{typed}' does not exist."
+        elif not node["is_directory"]:
+            problem = f"'{typed}' is a file, not a folder."
+        else:
+            problem = None
+        if problem:
+            log.warning("Path box: %s", problem)
+            QMessageBox.warning(self.page, "Go to folder", problem)
+            self.restorePath()
+            return
+        self.navigateTo(nodeId)     #also rewrites the box with the canonical path (the stored letter case)
+        self.table.setFocus()
+
     def _nodeIdAt(self, row: int) -> int | None:
         item = self.table.item(row, 0)
         return item.data(Qt.ItemDataRole.UserRole) if item else None
@@ -545,6 +593,73 @@ class ExplorerWidget:
         if row >= 0:
             self.openNode(self._nodeIdAt(row))
 
+    @staticmethod
+    def checkName(parentId: int, name: str, excludeId: int | None = None) -> str | None:
+        """Why `name` cannot be used in directory `parentId` (a sentence for the user), or None if it is fine.
+        `excludeId` is the node being renamed, so it does not clash with itself."""
+        if not name:
+            return "The name cannot be empty."
+        if "/" in name or "\\" in name:
+            return "The name cannot contain / or \\."
+        if name in (".", ".."):
+            return "That name is not allowed."
+        if ExplorerWidget.db.nameExists(parentId, name, excludeId):
+            return f"A file or folder named '{name}' already exists here."
+        return None
+
+    @Slot()
+    def startRename(self):
+        """F2 / context menu: edit the name of the selected row in place."""
+        row = self.table.currentRow()
+        item = self.table.item(row, 0) if row >= 0 else None
+        if item is None or self.uploading or self.renamingId is not None:
+            return
+        self.renamingId = item.data(Qt.ItemDataRole.UserRole)
+        self.renameNewName = None
+        item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEditable)
+        self.table.setCurrentItem(item)
+        self.table.editItem(item)
+        editor = QApplication.focusWidget()
+        if isinstance(editor, QLineEdit) and self.table.isAncestorOf(editor):       #like Explorer: select the name without its extension
+            node = ExplorerWidget.db.getNode(self.renamingId)
+            stem = item.text() if node and node["is_directory"] else Path(item.text()).stem
+            editor.setSelection(0, len(stem) or len(item.text()))
+
+    @Slot(QTableWidgetItem)
+    def onItemChanged(self, item: QTableWidgetItem):
+        """The editor committed a new text. Only remembered here; onEditorClosed applies it (the table must not be rebuilt
+        while its editor is still being closed)."""
+        if self.renamingId is not None and item.column() == 0 and item.data(Qt.ItemDataRole.UserRole) == self.renamingId:
+            self.renameNewName = item.text()
+
+    def onEditorClosed(self, *_):
+        QTimer.singleShot(0, self.finishRename)
+
+    @Slot()
+    def finishRename(self):
+        """The editor is gone: save the new name if it changed and is valid, then redraw the table (which also
+        restores the old text when the rename was cancelled or refused)."""
+        nodeId, typed = self.renamingId, self.renameNewName
+        if nodeId is None:
+            return
+        newName = (typed or "").strip()
+        self.renamingId = self.renameNewName = None
+        node = ExplorerWidget.db.getNode(nodeId)
+        if node and newName and newName != node["name"]:
+            problem = self.checkName(node["parent_id"], newName, excludeId=nodeId)
+            if problem is None:
+                try:
+                    ExplorerWidget.db.renameNode(nodeId, newName)
+                except (sqlite3.Error, ValueError) as e:
+                    log.exception("Could not rename node %d", nodeId)
+                    problem = f"Could not rename ({type(e).__name__})."
+            if problem is not None:
+                log.warning("Rename rejected: %s", problem)
+                QMessageBox.warning(self.page, "Rename", problem)
+        elif node and typed is not None and not newName:
+            QMessageBox.warning(self.page, "Rename", "The name cannot be empty.")
+        self.loadFileList(selectId=nodeId)
+
     @Slot()
     def handleNewFolder(self):
         """Ask for a name and create a folder inside the directory being viewed (button, Ctrl+Shift+N, context menu)."""
@@ -555,15 +670,7 @@ class ExplorerWidget:
         if not ok:
             return
         name = name.strip()
-        problem = None
-        if not name:
-            problem = "The name cannot be empty."
-        elif "/" in name or "\\" in name:
-            problem = "The name cannot contain / or \\."
-        elif name in (".", ".."):
-            problem = "That name is not allowed."
-        elif ExplorerWidget.db.nameExists(self.currentParent, name):
-            problem = f"A file or folder named '{name}' already exists here."
+        problem = self.checkName(self.currentParent, name)
         if problem is None:
             try:
                 newId = ExplorerWidget.db.createDirectory(self.currentParent, name)
@@ -579,16 +686,23 @@ class ExplorerWidget:
 
     @Slot(object)
     def showContextMenu(self, pos):
-        """Right-click in the table: Open (on a folder), Up, New folder, Upload files."""
-        globalPos = self.table.mapToGlobal(pos)
-        item = self.table.itemAt(self.table.viewport().mapFromGlobal(globalPos))
+        """Right-click in the table: Open (on a folder), Rename (on a row), Up, New folder, Upload files."""
+        #For a scroll area (QTableWidget) `pos` is relative to the VIEWPORT, which starts below the header row.
+        #Mapping it through the table itself would shift it down by the header height and pick the row above.
+        globalPos = self.table.viewport().mapToGlobal(pos)
+        item = self.table.itemAt(pos)
         menu = QMenu(self.table)
         if item is not None:
+            self.table.selectRow(item.row())        #the menu acts on the row that was right-clicked
+            self.table.setCurrentCell(item.row(), 0)
             nodeId = item.data(Qt.ItemDataRole.UserRole)
             node = ExplorerWidget.db.getNode(nodeId)
             if node and node["is_directory"]:
                 menu.addAction("Open", lambda: self.openNode(nodeId))
-                menu.addSeparator()
+            rename = menu.addAction("Rename", self.startRename)
+            rename.setShortcut(QKeySequence(Qt.Key.Key_F2))
+            rename.setEnabled(not self.uploading)
+            menu.addSeparator()
         up = menu.addAction("Up one folder", self.handleGoUp)
         up.setEnabled(self.currentParent != DatabaseManager.ROOT_ID)
         newFolder = menu.addAction("New folder", self.handleNewFolder)

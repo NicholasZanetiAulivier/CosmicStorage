@@ -269,6 +269,29 @@ class DatabaseManager:
         ).fetchall()
         return '/' + '/'.join(r[0] for r in names)
 
+    def resolvePath(self, path: str, startId: int = 1) -> int | None:
+        """Turn a typed path into a node id, or None if it does not exist.
+
+        '/a/b' is absolute (starts at the root); 'a/b' starts at `startId`. Both '/' and '\\' separate names,
+        '.' is skipped, '..' goes to the parent (the root has none, so it stays there). Names are matched
+        case-insensitively. The result may be a file or a directory; the caller checks is_directory.
+        """
+        path = path.strip().replace("\\", "/")
+        current = self.ROOT_ID if path.startswith("/") else startId
+        names = [n.strip() for n in path.split("/") if n.strip() not in ("", ".")]
+        for i, name in enumerate(names):
+            if name == "..":
+                row = self.connection.execute("SELECT parent_id FROM nodes WHERE id = ?", [current]).fetchone()
+                current = row[0] if row and row[0] is not None else self.ROOT_ID
+                continue
+            row = self.connection.execute(
+                "SELECT id, is_directory FROM nodes WHERE parent_id = ? AND name = ?", [current, name]   # NOCASE via column
+            ).fetchone()
+            if row is None or (not row["is_directory"] and i < len(names) - 1):    #missing, or a file in the middle ('/a.txt/b')
+                return None
+            current = row["id"]
+        return current
+
     def getDirectorySize(self, directoryId: int) -> int:
         """Total bytes of every file below a directory (recursive)."""
         return self.connection.execute(
@@ -308,11 +331,25 @@ class DatabaseManager:
         p = PurePath(name)
         return f"{p.stem} ({n}){p.suffix}"
 
-    def nameExists(self, parentId: int, name: str) -> bool:
-        """True if a file or directory called `name` (case-insensitive) is already in that directory."""
+    def nameExists(self, parentId: int, name: str, excludeId: int | None = None) -> bool:
+        """True if a file or directory called `name` (case-insensitive) is already in that directory.
+
+        `excludeId` ignores that node, so renaming 'photos' to 'Photos' is not a clash with itself."""
         return self.connection.execute(
-            "SELECT 1 FROM nodes WHERE parent_id = ? AND name = ?", [parentId, name]
+            "SELECT 1 FROM nodes WHERE parent_id = ? AND name = ? AND id <> ?", [parentId, name, excludeId or 0]
         ).fetchone() is not None
+
+    def renameNode(self, nodeId: int, newName: str) -> None:
+        """Rename a file or directory in place (one UPDATE; children and parts are untouched).
+
+        Raises sqlite3.IntegrityError if the name is taken in that directory or not allowed
+        (empty, '.', '..', contains a slash) and ValueError for the root. The trigger bumps modified_at."""
+        if nodeId == self.ROOT_ID:
+            raise ValueError("the root directory cannot be renamed")
+        oldPath = self.getPath(nodeId)
+        with self.transaction() as con:
+            con.execute("UPDATE nodes SET name = ? WHERE id = ?", [newName, nodeId])
+        log.info("Renamed %s to %s", oldPath, self.getPath(nodeId))
 
     def createDirectory(self, parentId: int, name: str) -> int:
         """Raises sqlite3.IntegrityError if the name is taken or invalid."""
