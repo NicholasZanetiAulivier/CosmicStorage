@@ -22,7 +22,7 @@ from json import loads
 from pathlib import Path
 
 from http.client import HTTPConnection, HTTPSConnection
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, quote
 
 from requests import get, post, Request
 
@@ -131,7 +131,7 @@ class TelegramManager:
         log.error("Telegram sendDocument failed: HTTP %s %s", status, text[:300])
 
     def abort(self):
-        """Break the sendDocument that is running on another thread (it then raises). Thread-safe.
+        """Break the upload or download request running on another thread (it then raises). Thread-safe.
 
         Needed because in local mode the call spends most of its time waiting for the Bot API
         server's answer, where no progress callback can run.
@@ -193,33 +193,75 @@ class TelegramManager:
             return loads(res.text)
         raise RuntimeError(res.text)
 
+    def _openGet(self, url: str):
+        """Start a GET and return (connection, response). abort() breaks it while it waits or reads.
+
+        No timeout in local mode: getFile only answers once the local server has fetched the whole part (up to
+        2 GB) from Telegram. Errors from http.client do not contain the URL, so they are safe to log.
+        """
+        u = urlsplit(url)
+        connect = HTTPSConnection if u.scheme == "https" else HTTPConnection
+        conn = connect(u.hostname, u.port, timeout=None if u.scheme == "http" else 60)
+        self._conn = conn
+        conn.request("GET", u.path + (f"?{u.query}" if u.query else ""))
+        return conn, conn.getresponse()
+
     def getDocument(self, file_id):
         """Resolve a stored file_id to Telegram's file_path.
 
         Cloud mode: a relative path, bytes live at https://api.telegram.org/file/bot<token>/<file_path>.
         Local mode: an absolute path on this computer (inside the Bot API server's folder).
         """
-        res = get(f"{self.baseUrl}/getFile?file_id={file_id}", timeout=60)
-        if res.status_code != 200:
-            raise RuntimeError(f"getFile failed: HTTP {res.status_code} {res.text[:300]}")
-        return loads(res.text)["result"]["file_path"]
+        try:
+            conn, res = self._openGet(f"{self.baseUrl}/getFile?file_id={quote(file_id)}")
+            text = res.read().decode("utf-8", "replace")
+            conn.close()
+        finally:
+            self._conn = None
+        if res.status != 200:
+            raise RuntimeError(f"getFile failed: HTTP {res.status} {text[:300]}")
+        return loads(text)["result"]["file_path"]
 
-    def downloadFile(self, file_id, destination) -> int:
-        """Download one stored part to `destination` (path). Returns the number of bytes written.
+    def downloadPart(self, file_id, destination, onProgress=None) -> int:
+        """APPEND one stored part to the file `destination`. Returns the number of bytes added.
 
-        Local mode moves the file out of the server's cache (no copy over HTTP, no size limit);
-        cloud mode streams it (Telegram refuses files > 20 MB there).
+        Local mode takes the file out of the server's cache (moved if `destination` is still empty or missing,
+        so a one-part file is not copied; otherwise copied, then removed from the cache). Cloud mode streams it
+        over HTTPS (Telegram refuses parts > 20 MB there).
+        `onProgress(bytesJustWritten)` runs on the calling thread; raising from it stops the download.
         """
         filePath = self.getDocument(file_id)
         destination = Path(destination)
-        if self.isLocal:
-            shutil.move(filePath, destination)
-            return destination.stat().st_size
+        before = destination.stat().st_size if destination.exists() else 0
         written = 0
-        with get(f"{CLOUD_HOST}/file/bot{self.botToken}/{filePath}", stream=True, timeout=60) as r:
-            r.raise_for_status()
-            with open(destination, "wb") as out:
-                for block in r.iter_content(1024 * 1024):
+
+        def copy(source):
+            nonlocal written
+            with open(destination, "ab") as out:
+                while block := source.read(1024 * 1024):
                     out.write(block)
                     written += len(block)
+                    if onProgress is not None:
+                        onProgress(len(block))
+
+        if self.isLocal:
+            cached = Path(filePath)
+            if before == 0:
+                shutil.move(cached, destination)
+                written = destination.stat().st_size
+                if onProgress is not None:
+                    onProgress(written)
+            else:
+                with open(cached, "rb") as source:
+                    copy(source)
+                cached.unlink(missing_ok=True)
+            return written
+        try:
+            conn, res = self._openGet(f"{CLOUD_HOST}/file/bot{self.botToken}/{quote(filePath)}")
+            if res.status != 200:
+                raise RuntimeError(f"Downloading the part failed: HTTP {res.status}")
+            copy(res)
+            conn.close()
+        finally:
+            self._conn = None
         return written

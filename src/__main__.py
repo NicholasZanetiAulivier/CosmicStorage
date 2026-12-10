@@ -7,10 +7,9 @@ HOW IT WORKS
             On quit, a copy of db.sqlite3 is also uploaded to the chat as a backup (ExplorerWidget.backupDatabase).
   Explorer: files and folders form a tree (like Windows Explorer) stored in SQLite.
             Implemented: folder/file icons, opening folders (double-click / Enter), up button (blocked at the root),
-            path box (editable), new folder (button, Ctrl+Shift+N, right-click), rename (F2 / right-click), move by drag & drop onto a folder row, cut/copy/paste, delete with confirmation (Del / right-click), regex search, upload into the folder being viewed
+            path box (editable), new folder (button, Ctrl+Shift+N, right-click), rename (F2 / right-click), move by drag & drop onto a folder row, cut/copy/paste, delete with confirmation (Del / right-click),
+            download (double-click a file, right-click, toolbar button), regex search, upload into the folder being viewed
             ("+" button / drag & drop) with a progress dialog that names the destination folder.
-            Not wired to the UI yet: download (the database layer and
-            TelegramManager.downloadFile already support parts of it).
 
 RUN:  from the project root (the folder containing src/ and res/):   python src
       (the working directory must be the project root, see core/paths.py; needs Python 3.10+)
@@ -29,6 +28,8 @@ PROJECT MAP  (src/ is the import root, so modules import as `core.x`, `widgets.x
   widgets/StartUpWidget.py     screen 1: asks for bot token + chat id (res/ui/startUp.ui)
   widgets/ExplorerWidget.py    screen 2: file table, drag & drop / "+" upload, UploadWorker thread
   widgets/UploadProgressDialog.py  modal progress dialog for uploads (res/ui/uploadProgress.ui): 2 bars, counts, Cancel
+  widgets/DownloadWorker.py    DownloadWorker thread: joins file parts into local files
+  widgets/DownloadProgressDialog.py  progress dialog for downloads (res/ui/downloadProgress.ui)
   widgets/utils.py             .ui loading, res paths, size/date formatting
   res/ui/*.ui                  screens designed in pyside6-designer; widgets are looked up BY objectName
                                (e.g. self.page.upButton), so keep those names when editing in Designer

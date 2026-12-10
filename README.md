@@ -19,7 +19,7 @@ forms a folder tree like Windows Explorer.
 | Database backup uploaded to the chat on quit | done |
 | Cut / copy / paste (**Ctrl+X / C / V** or right-click), several items at once; folders merge, clashing files get ` (2)` | done |
 | Delete (**Del** or right-click) with a confirmation listing what goes; the uploaded data stays in the Telegram chat | done |
-| **Download** | not in the UI yet (database layer and `TelegramManager.downloadFile` exist) |
+| Download (double-click a file, right-click, or the toolbar arrow): several items, folders recursively, parts joined in order into a folder you choose; nothing on disk is overwritten | done |
 | Uploading folders by drag & drop, with their subfolders (merges into existing folders) | done |
 
 ## Requirements

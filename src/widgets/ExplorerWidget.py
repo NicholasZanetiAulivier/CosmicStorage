@@ -3,16 +3,17 @@
 OVERVIEW
   ExplorerWidget  wraps the loaded QWidget (a plain Python object, not a QWidget subclass).
                   Child widgets are found by Designer objectName: upButton, refreshButton,
-                  newFolderButton, plusButton, pathEdit, searchEdit, table.
+                  newFolderButton, downloadButton, plusButton, pathEdit, searchEdit, table.
   EventFilter     makes the page (and the table) accept files dragged in from the OS file manager.
   CallbackFilter  event filter that hands events to a method (used for the table's own row drag & drop).
   UploadWorker    QRunnable that uploads files to Telegram on a pool thread.
   WorkerSignals   Qt signal holder so the worker can report progress to the GUI thread.
   UploadResult    what the worker reports when it ends (stored / failed / discarded / cancelled / error).
   (widgets/UploadProgressDialog.py shows the progress and owns the Cancel button.)
+  Downloads live in widgets/DownloadWorker.py and widgets/DownloadProgressDialog.py.
 
 UPLOAD FLOW  ("+" button or drag & drop)
-  onFilesUpload(paths) -> ignored while an upload is running (self.uploading); otherwise the progress
+  onFilesUpload(paths) -> ignored while an upload is running (self.busy); otherwise the progress
     dialog opens (modal) and UploadWorker(paths, currentParent) starts on self.threadPool
     folders are opened up first (UploadWorker._scan), then for each file: stream one part (<= ~2 GB local, 20 MB cloud) -> TelegramManager.sendDocumentPart -> collect FilePart
                    (progress signals feed the dialog's two bars; Cancel aborts the stream)
@@ -62,7 +63,9 @@ On quit (Application.aboutToQuit) backupDatabase() uploads db.sqlite3 to the cha
 DELETE (Del or right-click, multi-selection): a dialog lists everything that will go, then the index entries are
 removed. The messages stay in the Telegram chat.
 
-Download is not wired to the UI yet.
+DOWNLOAD (double-click or Enter on a file, right-click, or the toolbar's down arrow; multi-selection): asks for a
+  local folder, then DownloadWorker joins each file's parts in order. Folders download with everything inside;
+  double-clicking a folder still opens it.
 """
 from PySide6.QtWidgets import (QWidget, QLineEdit, QPushButton, QLabel, QFileDialog, QTableWidgetItem, QTableWidget, QAbstractItemView,
                                QInputDialog, QMessageBox, QMenu, QStyle, QApplication,
@@ -70,7 +73,7 @@ from PySide6.QtWidgets import (QWidget, QLineEdit, QPushButton, QLabel, QFileDia
 import sqlite3
 from PySide6.QtCore import Qt, Slot, QRunnable, QThreadPool, QObject, QEvent, Signal, QTimer
 from PySide6.QtGui import QPalette, QIcon, QDragEnterEvent, QDragMoveEvent, QDragLeaveEvent, QDropEvent, QKeySequence, QShortcut, QDrag, QBrush
-from PySide6.QtCore import QMimeData, QPoint, QItemSelectionModel
+from PySide6.QtCore import QMimeData, QPoint, QItemSelectionModel, QStandardPaths
 import json
 import os
 from core.signals import Signals
@@ -82,6 +85,8 @@ from services.DatabaseService import DatabaseManager, FilePart, MoveBlocked
 from services.TelegramManager import TelegramManager
 from services.BotApiServer import BotApiServer, BotApiError
 from widgets.UploadProgressDialog import UploadProgressDialog
+from widgets.DownloadProgressDialog import DownloadProgressDialog
+from widgets.DownloadWorker import DownloadWorker
 from time import sleep, perf_counter
 from math import ceil
 from dataclasses import dataclass
@@ -413,6 +418,10 @@ class ExplorerWidget:
         self.newFolderButton.setIcon(style.standardIcon(QStyle.StandardPixmap.SP_FileDialogNewFolder))
         self.newFolderButton.clicked.connect(self.handleNewFolder)
 
+        self.downloadButton: QPushButton = self.page.downloadButton
+        self.downloadButton.setIcon(style.standardIcon(QStyle.StandardPixmap.SP_ArrowDown))
+        self.downloadButton.clicked.connect(self.handleDownload)
+
         self.pathEdit: QLineEdit = self.page.pathEdit
         self.searchEdit: QLineEdit = self.page.searchEdit
         self.threadPool = QThreadPool()     #runs UploadWorker instances
@@ -425,6 +434,7 @@ class ExplorerWidget:
         self.table : QTableWidget = self.page.table
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)    #double-click opens, it must not edit
         self.table.cellDoubleClicked.connect(self.handleOpenRow)
+        self.table.itemSelectionChanged.connect(self.updateDownloadButton)
         #In-place rename. Rows are not editable until F2/"Rename" makes the Name cell of ONE row editable (see startRename).
         self.renamingId: int | None = None      #node id being renamed, None = not renaming
         self.renameNewName: str | None = None  #text the user typed (set by onItemChanged)
@@ -444,12 +454,15 @@ class ExplorerWidget:
         self.currentParent = DatabaseManager.ROOT_ID    #directory currently shown
         self.connected = False                          #True once Telegram answered in show()
 
-        #Upload progress dialog (res/ui/uploadProgress.ui). `uploading` is True from the moment an
-        #upload starts until the user closes the dialog: no new upload may start in between.
-        self.uploading = False
+        #Progress dialogs (res/ui/uploadProgress.ui, downloadProgress.ui). `busy` is True from the moment an upload
+        #or download starts until the user closes its dialog: nothing else may start or change in between.
+        self.busy = False
         self.uploadDialog = UploadProgressDialog(self.page)
         self.uploadDialog.uploadFinished.connect(self.onUploadFinished)
-        self.uploadDialog.closed.connect(self.onUploadDialogClosed)
+        self.uploadDialog.closed.connect(self.onTransferDialogClosed)
+        self.downloadDialog = DownloadProgressDialog(self.page)
+        self.downloadDialog.closed.connect(self.onTransferDialogClosed)
+        self.downloadDir = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DownloadLocation)   #last chosen
 
         #Row drag & drop (move): see viewportEvent(). Qt's own item drag is off; the viewport accepts drops
         #and its event filters decide: OS file URLs -> upload (EventFilter), our own rows -> move (viewportEvent).
@@ -499,15 +512,12 @@ class ExplorerWidget:
         """
         if not fileNames:
             return
-        if self.uploading:
-            log.warning("Ignored %d dropped/selected item(s): an upload is already in progress", len(fileNames))
+        if self.busy:
+            log.warning("Ignored %d dropped/selected item(s): another transfer is in progress", len(fileNames))
             return
         destination = ExplorerWidget.db.getPath(self.currentParent)
         log.info("Queued %d item(s) for upload into %s", len(fileNames), destination)
-        self.uploading = True
-        self.plusButton.setEnabled(False)
-        self.backButton.setEnabled(False)
-        self.newFolderButton.setEnabled(False)
+        self._setBusy(True)
         self.worker = UploadWorker(files=fileNames, parentId = self.currentParent)
         self.uploadDialog.begin(self.worker, len(fileNames), destination)     #connects to the worker's signals and opens the dialog
         self.threadPool.start(self.worker)
@@ -516,12 +526,19 @@ class ExplorerWidget:
         """The worker ended (done, failed or cancelled): show what is now in the database."""
         self.loadFileList()
 
-    def onUploadDialogClosed(self):
-        """The user closed the progress dialog: uploads are allowed again."""
-        self.uploading = False
-        self.plusButton.setEnabled(True)
-        self.backButton.setEnabled(True)
-        self.newFolderButton.setEnabled(True)
+    def onTransferDialogClosed(self):
+        """The user closed a progress dialog: other actions are allowed again."""
+        self._setBusy(False)
+
+    def _setBusy(self, busy: bool):
+        self.busy = busy
+        for button in (self.plusButton, self.backButton, self.newFolderButton):
+            button.setEnabled(not busy)
+        self.updateDownloadButton()
+
+    @Slot()
+    def updateDownloadButton(self):
+        self.downloadButton.setEnabled(not self.busy and bool(self.table.selectedItems()))
 
     @Slot()
     def loadFileList(self, selectId: int | None = None):
@@ -577,6 +594,7 @@ class ExplorerWidget:
         self.table.resizeColumnsToContents()
         self.table.resizeRowsToContents()
         self._markCut()
+        self.updateDownloadButton()
 
     def show(self):
         """Called by Application after the start-up screen. Blocks (up to ~10 s) until Telegram answers."""
@@ -614,7 +632,7 @@ class ExplorerWidget:
     @Slot()
     def handleBack(self):
         """'Start Up' button: back to the settings screen."""
-        if self.uploading:
+        if self.busy:
             return
         self.sendSignal(Signals.GO_TO_START_UP)
 
@@ -643,7 +661,7 @@ class ExplorerWidget:
     def handlePathEntered(self):
         """Enter in the path box: go to the typed folder. On any problem the box shows the current path again."""
         typed = self.pathEdit.text().strip()
-        if self.uploading or not typed:
+        if self.busy or not typed:
             self.restorePath()
             return
         db = ExplorerWidget.db
@@ -668,12 +686,14 @@ class ExplorerWidget:
         return item.data(Qt.ItemDataRole.UserRole) if item else None
 
     def openNode(self, nodeId: int | None):
-        """Open a directory; files do nothing yet (download is not wired to the UI)."""
-        if nodeId is None or self.uploading:
+        """Open a directory; a file is downloaded."""
+        if nodeId is None or self.busy:
             return
         node = ExplorerWidget.db.getNode(nodeId)
         if node and node["is_directory"]:
             self.navigateTo(nodeId)
+        elif node:
+            self.download([nodeId])
 
     @Slot(int, int)
     def handleOpenRow(self, row: int, _column: int):
@@ -682,10 +702,37 @@ class ExplorerWidget:
 
     @Slot()
     def handleOpenSelected(self):
-        """Enter key on the table."""
+        """Enter key on the table: open the current folder, or download the selection if it is on a file."""
         row = self.table.currentRow()
-        if row >= 0:
-            self.openNode(self._nodeIdAt(row))
+        if row < 0:
+            return
+        nodeId = self._nodeIdAt(row)
+        ids = self._selectedIds()
+        node = ExplorerWidget.db.getNode(nodeId)
+        if node and not node["is_directory"] and nodeId in ids:
+            self.download(ids)
+        else:
+            self.openNode(nodeId)
+
+    # ---- download ---------------------------------------------------------------------------------
+
+    @Slot()
+    def handleDownload(self):
+        """Toolbar button / right-click: download everything selected (folders with all their contents)."""
+        self.download(self._selectedIds())
+
+    def download(self, nodeIds: list[int]):
+        """Ask for a local folder and download `nodeIds` into it (see widgets/DownloadWorker.py)."""
+        if not nodeIds or self.busy or self.renamingId is not None:
+            return
+        destination = QFileDialog.getExistingDirectory(self.page, "Download to", self.downloadDir)
+        if not destination:
+            return
+        self.downloadDir = destination
+        self._setBusy(True)
+        self.downloadWorker = DownloadWorker(nodeIds, destination)
+        self.downloadDialog.begin(self.downloadWorker, len(nodeIds), destination)
+        self.threadPool.start(self.downloadWorker)
 
     # ---- drag & drop: move rows into a folder ----------------------------------------------------
 
@@ -754,7 +801,7 @@ class ExplorerWidget:
         """Node id of the folder row under `pos` if the dragged rows may be dropped on it, else None."""
         row = self.table.rowAt(pos.y())
         nodeId = self._nodeIdAt(row) if row >= 0 else None
-        if nodeId is None or nodeId in draggedIds or not draggedIds or self.uploading:
+        if nodeId is None or nodeId in draggedIds or not draggedIds or self.busy:
             return None
         node = ExplorerWidget.db.getNode(nodeId)
         return nodeId if node and node["is_directory"] else None
@@ -773,7 +820,7 @@ class ExplorerWidget:
 
     def startRowDrag(self):
         """The mouse moved far enough with the button down on a row: drag the selected rows (or just the pressed one)."""
-        if self.uploading or self.renamingId is not None:
+        if self.busy or self.renamingId is not None:
             return
         if self.dragRow in self.pressedRows:
             #Grabbed a selected row: drag everything that was selected, even if Ctrl/Shift was still held
@@ -807,7 +854,7 @@ class ExplorerWidget:
         return [i for i in map(self._nodeIdAt, rows) if i is not None]
 
     def _setClipboard(self, cut: bool):
-        if self.uploading or self.renamingId is not None:
+        if self.busy or self.renamingId is not None:
             return
         nodes = [ExplorerWidget.db.getNode(i) for i in self._selectedIds()]
         entries = [(n["id"], n["created_at"]) for n in nodes if n]
@@ -829,7 +876,7 @@ class ExplorerWidget:
     def handlePaste(self, targetId: int | None = None):
         """Paste into `targetId`, by default the folder being viewed. A cut is used up once something moved;
         a copy can be pasted again and again."""
-        if self.uploading or self.renamingId is not None or self.clipboard is None:
+        if self.busy or self.renamingId is not None or self.clipboard is None:
             return
         cut, entries = self.clipboard
         ids = [i for i, created in entries if (ExplorerWidget.db.getNode(i) or {}).get("created_at") == created]
@@ -860,7 +907,7 @@ class ExplorerWidget:
     @Slot()
     def handleDelete(self):
         """Del / right-click: delete the selected files and folders after the user confirmed."""
-        if self.uploading or self.renamingId is not None:
+        if self.busy or self.renamingId is not None:
             return
         db = ExplorerWidget.db
         nodes = db.topLevelNodes(self._selectedIds())
@@ -922,7 +969,7 @@ class ExplorerWidget:
 
     def moveInto(self, nodeIds: list[int], targetId: int):
         """Drag & drop: move the dragged nodes into the folder `targetId`."""
-        if not self.uploading:
+        if not self.busy:
             self._transfer(nodeIds, targetId, copy=False)
 
     def _transfer(self, nodeIds: list[int], targetId: int, copy: bool):
@@ -976,7 +1023,7 @@ class ExplorerWidget:
         """F2 / context menu: edit the name of the selected row in place."""
         row = self.table.currentRow()
         item = self.table.item(row, 0) if row >= 0 else None
-        if item is None or self.uploading or self.renamingId is not None:
+        if item is None or self.busy or self.renamingId is not None:
             return
         self.renamingId = item.data(Qt.ItemDataRole.UserRole)
         self.renameNewName = None
@@ -1027,7 +1074,7 @@ class ExplorerWidget:
     @Slot()
     def handleNewFolder(self):
         """Ask for a name and create a folder inside the directory being viewed (button, Ctrl+Shift+N, context menu)."""
-        if self.uploading:
+        if self.busy:
             return
         here = ExplorerWidget.db.getPath(self.currentParent)
         name, ok = QInputDialog.getText(self.page, "New folder", f"Create a folder in {here}:", text="New folder")
@@ -1050,7 +1097,7 @@ class ExplorerWidget:
 
     @Slot(object)
     def showContextMenu(self, pos):
-        """Right-click in the table: Open, Rename, Cut, Copy, Delete, Paste, Up, New folder, Upload files.
+        """Right-click in the table: Open, Rename, Download, Cut, Copy, Delete, Paste, Up, New folder, Upload files.
         Right-clicking a selected row keeps the whole selection, so Cut/Copy act on all of it."""
         #For a scroll area (QTableWidget) `pos` is relative to the VIEWPORT, which starts below the header row.
         #Mapping it through the table itself would shift it down by the header height and pick the row above.
@@ -1061,7 +1108,7 @@ class ExplorerWidget:
             action = menu.addAction(text, slot)
             if keys is not None:
                 action.setShortcut(QKeySequence(keys))
-            action.setEnabled(enabled and not self.uploading)
+            action.setEnabled(enabled and not self.busy)
 
         folderId = None
         if item is not None:
@@ -1077,6 +1124,7 @@ class ExplorerWidget:
                     add("Open", lambda: self.openNode(nodeId))
                 add("Rename", self.startRename, Qt.Key.Key_F2)
                 menu.addSeparator()
+            add("Download", self.handleDownload)
             add("Cut", self.handleCut, QKeySequence.StandardKey.Cut)
             add("Copy", self.handleCopy, QKeySequence.StandardKey.Copy)
             add("Delete", self.handleDelete, QKeySequence.StandardKey.Delete)
@@ -1089,8 +1137,8 @@ class ExplorerWidget:
         newFolder = menu.addAction("New folder", self.handleNewFolder)
         newFolder.setShortcut(QKeySequence("Ctrl+Shift+N"))
         upload = menu.addAction("Upload files...", self.handlePlus)
-        newFolder.setEnabled(not self.uploading)
-        upload.setEnabled(not self.uploading)
+        newFolder.setEnabled(not self.busy)
+        upload.setEnabled(not self.busy)
         menu.exec(globalPos)
 
     @Slot()

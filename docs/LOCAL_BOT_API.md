@@ -68,7 +68,7 @@ port = 8081         ; default: a random free port on 127.0.0.1 (the server only 
 
 Server log: `botapi/server.log`. Terminal logging topic: `botapi` (`PYSTORE_LOG_LEVEL=DEBUG` for more).
 
-## Manual test checklist (verified)
+## Manual test checklist (1-3 verified)
 
 These checks were run by the maintainer and pass. Repeat them after changing the upload or server code.
 
@@ -79,11 +79,12 @@ These checks were run by the maintainer and pass. Repeat them after changing the
    bar is a busy indicator with an elapsed timer; it only advances when Telegram confirms a part.
 3. Closing the app also closes `telegram-bot-api.exe` (check Task Manager). On quit a copy of `db.sqlite3` is
    uploaded to the chat as a backup.
-4. `TelegramManager().downloadFile(file_id, "out.bin")` downloads a part (UI download is not wired yet).
+4. (Not yet verified) Double-click an uploaded file, pick a folder and compare the result with the original. Repeat
+   with a file over 2 GB, and download the same file twice (the first download takes it out of the server's cache).
 
 ## Known limitations
 
-* Downloading and delete are not in the UI yet (see README).
+* A file with parts over 20 MB can only be downloaded in local mode.
 * Cancelling an upload writes nothing to the database; parts already sent stay on Telegram as unreferenced
   messages.
 * `FilePart` sizes of old (cloud) uploads are unaffected; new local-mode uploads just use bigger parts.

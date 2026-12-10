@@ -1,0 +1,212 @@
+"""Downloads files and folders from Telegram into a local folder (runs on a QThreadPool thread).
+
+HOW A FILE IS PUT TOGETHER
+  Its parts (file_parts, in part_order) are appended one after another to a temporary '<random>.part' file in the
+  target folder. Only when every part arrived with the size stored in the database is it renamed to the real name,
+  so a failed or cancelled download never leaves a half file behind.
+
+NAMES ON DISK
+  Nothing is overwritten: a file whose name is taken becomes 'name (2).ext'. A folder merges into an existing
+  folder of the same name. Characters the operating system does not allow are replaced with '_'.
+
+CANCEL stops after the current block. Files that were already completed are kept.
+"""
+import os
+import threading
+import uuid
+from dataclasses import dataclass
+from pathlib import Path, PurePath
+from time import perf_counter
+
+from PySide6.QtCore import QObject, QRunnable, Signal, Slot
+
+from core.logger import getLogger
+from services.DatabaseService import DatabaseManager
+from services.TelegramManager import TelegramManager, CLOUD_PART_SIZE
+from widgets.utils import formatSize
+
+log = getLogger("download")
+
+_WINDOWS_RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"{p}{n}" for p in ("COM", "LPT") for n in range(1, 10))}
+
+
+def safeName(name: str, windows: bool = os.name == "nt") -> str:
+    """A database name made usable as a local file name."""
+    name = name.replace("\0", "_").replace("/", "_")
+    if windows:
+        name = "".join("_" if c in '<>:"\\|?*' or ord(c) < 32 else c for c in name).rstrip(" .")
+        if name.split(".")[0].strip().upper() in _WINDOWS_RESERVED:
+            name = "_" + name
+    return name if name not in ("", ".", "..") else "_"
+
+
+def freePath(folder: Path, name: str, isFolder: bool = False) -> Path:
+    """folder/name, or the first 'name (n)' that does not exist yet."""
+    candidate, n = folder / name, 1
+    p = PurePath(name)
+    while os.path.lexists(candidate):
+        n += 1
+        candidate = folder / (f"{name} ({n})" if isFolder else f"{p.stem} ({n}){p.suffix}")
+    return candidate
+
+
+class DownloadCancelled(Exception):
+    pass
+
+
+@dataclass
+class DownloadResult:
+    """Final outcome of one DownloadWorker run."""
+    saved: int = 0              #files written to disk
+    failed: int = 0             #files/folders that could not be downloaded
+    folders: int = 0            #folders created or merged into
+    cancelled: bool = False
+    error: str | None = None    #set when the worker crashed, or with the reason of the first failure
+
+
+class DownloadSignals(QObject):
+    """Same names as the upload's WorkerSignals, so the progress dialog can treat both alike."""
+    scanned : Signal = Signal(int)                          #number of files to download
+    fileStarted : Signal = Signal(int, int, str, object)    #number (1-based), total files, name, size in bytes
+    fileProgress : Signal = Signal(object, object)          #bytes of this file written, size of this file
+    fileWaiting : Signal = Signal(object, object, int, int) #local mode: the server is fetching a part
+    fileDone : Signal = Signal(int, bool)
+    committing : Signal = Signal()                          #unused: a download writes nothing to the database
+    finished : Signal = Signal(object)                      #DownloadResult; always emitted exactly once
+
+
+class DownloadWorker(QRunnable):
+    PROGRESS_INTERVAL = 0.05    #seconds between progress signals
+
+    def __init__(self, nodeIds: list[int], destination: str):
+        super().__init__()
+        self.nodeIds = nodeIds                  #files and/or folders picked in the explorer
+        self.destination = Path(destination)    #folder chosen by the user
+        self.signals = DownloadSignals()
+        self._cancel = threading.Event()
+        self._lastEmit = 0.0
+        self._tg: TelegramManager | None = None
+
+    def cancel(self):
+        """Thread-safe. Also breaks a request that is waiting for the server."""
+        self._cancel.set()
+        tg = self._tg
+        if tg is not None:
+            tg.abort()
+
+    @Slot()
+    def run(self):
+        result = DownloadResult()
+        try:
+            #Own connections: sqlite3 connections cannot be shared between threads
+            self._process(DatabaseManager(), TelegramManager(), result)
+        except Exception as e:
+            log.exception("Download aborted by an unexpected error")
+            result.failed += 1
+            result.error = f"unexpected error ({type(e).__name__})"
+        finally:
+            log.info("Download finished: %d saved, %d failed%s", result.saved, result.failed,
+                     " (cancelled)" if result.cancelled else "")
+            self.signals.finished.emit(result)
+
+    def _scan(self, db: DatabaseManager, result: DownloadResult) -> list[tuple[dict, Path]]:
+        """Create the local folders (empty ones too) and return [(file node, folder to save it in)]."""
+        files: list[tuple[dict, Path]] = []
+
+        #An explicit stack, not a recursive closure: a closure that refers to itself keeps `db` alive until the garbage
+        #collector runs on some other thread, and sqlite3 connections must be closed on the thread that made them.
+        stack = [(node, self.destination) for node in reversed(db.topLevelNodes(self.nodeIds))]
+        while stack and not self._cancel.is_set():
+            node, folder = stack.pop()
+            if not node["is_directory"]:
+                files.append((node, folder))
+                continue
+            #The root has no name: downloading it puts its contents straight into the destination
+            if node["id"] != DatabaseManager.ROOT_ID:
+                name = safeName(node["name"])
+                target = folder / name
+                if os.path.lexists(target) and not target.is_dir():     #a file is in the way
+                    target = freePath(folder, name, isFolder=True)
+                try:
+                    target.mkdir(exist_ok=True)
+                except OSError as e:
+                    log.warning("Could not create folder %s (%s)", target, type(e).__name__)
+                    result.failed += 1
+                    result.error = result.error or f"could not create folder '{name}'"
+                    continue
+                result.folders += 1
+                folder = target
+            stack.extend((child, folder) for child in reversed(db.listChildren(node["id"])))
+        return files
+
+    def _process(self, db: DatabaseManager, tg: TelegramManager, result: DownloadResult):
+        self._tg = tg
+        files = self._scan(db, result)
+        folderFailures = result.failed
+        total = len(files) + folderFailures
+        self.signals.scanned.emit(total)
+        for number in range(1, folderFailures + 1):
+            self.signals.fileDone.emit(number, False)
+        log.info("Downloading %d file(s) into %s", len(files), self.destination)
+
+        for number, (node, folder) in enumerate(files, folderFailures + 1):
+            if self._cancel.is_set():
+                break
+            try:
+                saved = self._downloadOne(db, tg, node, folder, number, total)
+            except Exception as e:
+                if self._cancel.is_set():
+                    break
+                log.exception("[%d/%d] Download FAILED for %s", number, total, node["name"])
+                result.failed += 1
+                result.error = result.error or f"{node['name']}: {e}"
+                self.signals.fileDone.emit(number, False)
+                continue
+            log.info("[%d/%d] Saved %s", number, total, saved)
+            result.saved += 1
+            self.signals.fileDone.emit(number, True)
+        result.cancelled = self._cancel.is_set()
+
+    def _report(self, done: int, total: int, force: bool = False):
+        now = perf_counter()
+        if force or now - self._lastEmit >= self.PROGRESS_INTERVAL:
+            self._lastEmit = now
+            self.signals.fileProgress.emit(done, total)
+
+    def _downloadOne(self, db: DatabaseManager, tg: TelegramManager, node: dict, folder: Path,
+                     number: int, fileCount: int) -> Path:
+        parts = db.getParts(node["id"])                 #ordered by part_order
+        total = node["size_bytes"]
+        if [p.order for p in parts] != list(range(1, len(parts) + 1)) or sum(p.size for p in parts) != total:
+            raise RuntimeError("the database is missing parts of this file")
+        if not tg.isLocal and any(p.size > CLOUD_PART_SIZE for p in parts):
+            raise RuntimeError("it has parts over 20 MB: switch on local mode to download it")
+        log.info("[%d/%d] %s: %s in %d part(s)", number, fileCount, node["name"], formatSize(total), len(parts))
+        self.signals.fileStarted.emit(number, fileCount, node["name"], total)
+
+        temp = folder / f"{uuid.uuid4().hex}.part"
+        done = 0
+
+        def onBytes(n: int):
+            nonlocal done
+            if self._cancel.is_set():
+                raise DownloadCancelled()
+            done += n
+            self._report(done, total)
+
+        try:
+            temp.touch(exist_ok=False)
+            for part in parts:
+                if self._cancel.is_set():
+                    raise DownloadCancelled()
+                if tg.isLocal:                          #no progress while the server fetches the part
+                    self.signals.fileWaiting.emit(done, total, part.order, len(parts))
+                got = tg.downloadPart(part.tgFileId, temp, onBytes)
+                if got != part.size:
+                    raise RuntimeError(f"part {part.order} is incomplete ({got} of {part.size} bytes)")
+                self._report(done, total, force=True)
+            final = freePath(folder, safeName(node["name"]))
+            temp.rename(final)
+            return final
+        finally:
+            temp.unlink(missing_ok=True)                #no-op after a successful rename

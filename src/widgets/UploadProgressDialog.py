@@ -61,12 +61,13 @@ class _CloseGuard(QObject):
 
 
 class UploadProgressDialog(QObject):
+    UI_FILE = "ui/uploadProgress.ui"            #DownloadProgressDialog swaps this
     uploadFinished: Signal = Signal(object)     #the worker's UploadResult, once the upload ended (any way)
     closed: Signal = Signal()                   #the user dismissed the dialog after it finished
 
     def __init__(self, parentPage: QWidget):
         super().__init__(parentPage)
-        self.dialog: QDialog = loadUiFile(toResPath("ui/uploadProgress.ui"), 460, 300, parentPage)
+        self.dialog: QDialog = loadUiFile(toResPath(self.UI_FILE), 460, 300, parentPage)
         d = self.dialog
         self.statusLabel: QLabel = d.statusLabel
         self.overallLabel: QLabel = d.overallLabel
