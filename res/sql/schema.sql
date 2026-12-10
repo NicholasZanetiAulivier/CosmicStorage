@@ -1,6 +1,9 @@
--- CosmicStorage schema, version 2.
+-- CosmicStorage schema, version 3.
 -- Applied by DatabaseManager (src/services/DatabaseService.py); safe to run repeatedly.
 -- The version number itself is stored in PRAGMA user_version by the application.
+--
+-- WARNING: there are no migrations. If an existing database does not match this file (or the version
+-- number), the application DELETES it and creates a new one. Comments and layout do not count.
 --
 -- The file tree is an adjacency list: every row points at its parent directory.
 -- Renaming or moving a directory therefore touches exactly one row, and the
@@ -13,6 +16,7 @@ CREATE TABLE IF NOT EXISTS nodes (
     is_directory  INTEGER NOT NULL DEFAULT 0 CHECK (is_directory IN (0, 1)),
     size_bytes    INTEGER NOT NULL DEFAULT 0 CHECK (size_bytes >= 0),  -- files only; kept in sync by triggers
     mime_type     TEXT,                              -- files only, NULL when unknown
+    sha256        TEXT,                              -- files only: SHA-256 of the whole content, lowercase hex
     created_at    TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),  -- UTC, ISO 8601
     modified_at   TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
 
@@ -30,7 +34,13 @@ CREATE TABLE IF NOT EXISTS nodes (
             AND name <> '' AND name NOT IN ('.', '..')
             AND instr(name, '/') = 0 AND instr(name, char(92)) = 0)
     ),
-    CHECK (is_directory = 0 OR (size_bytes = 0 AND mime_type IS NULL))
+    CHECK (is_directory = 0 OR (size_bytes = 0 AND mime_type IS NULL)),
+    -- every file has a checksum, a directory never has one
+    CHECK (
+        (is_directory = 1 AND sha256 IS NULL)
+        OR
+        (is_directory = 0 AND sha256 IS NOT NULL AND length(sha256) = 64 AND sha256 NOT GLOB '*[^0-9a-f]*')
+    )
 );
 
 INSERT OR IGNORE INTO nodes (id, parent_id, name, is_directory) VALUES (1, NULL, '', 1);

@@ -55,14 +55,14 @@ Rules the code follows (stated in `__main__.py`'s docstring):
 | `src/widgets/DownloadProgressDialog.py` | Subclass adding the "Clean temp files" button. |
 | `src/widgets/utils.py` | `loadUiFile`, `toResPath`, `formatSize`, `formatTimestamp`, `describeError`. |
 | `res/ui/*.ui` | Qt Designer forms. |
-| `res/sql/schema.sql` | Idempotent schema (version 2). |
+| `res/sql/schema.sql` | Schema (version 3). A database that differs from it is erased. |
 
 ## Startup sequence
 
 1. `python src` runs `__main__.main()`. `appInit()` calls `readOrCreateConfigFile()`.
 2. `GuiApplication` is imported **inside** `main()` on purpose. Importing it imports `widgets/__init__.py`
    (which loads the config again) and `ExplorerWidget`, which has **class-level** `db = DatabaseManager()` and
-   `tg = TelegramManager()`. So the database is opened (and created or migrated) at import time, after the
+   `tg = TelegramManager()`. So the database is opened (and created, or erased if outdated) at import time, after the
    "CosmicStorage starting" log line.
 3. `Application()` loads `startUp.ui` and `explorer.ui`, creates both widget wrappers, sets the window icon and
    connects two `aboutToQuit` hooks (order matters, see below).
@@ -123,7 +123,6 @@ CosmicStorage crashes.
 |---|---|---|
 | `config.ini` | `core/config.py` | Bot token, chat id, API ID/Hash, `LOCAL_MODE`, optional `[BOTAPI]`. **Contains secrets.** |
 | `db.sqlite3` | `DatabaseManager` | The index. Back this up. |
-| `db.sqlite3.v1.bak` | schema migration | Copy of a version-1 database taken before migrating. |
 | `bin/telegram-bot-api[.exe]` | you, or `BotApiServer._download` | Local server binary (not shipped in the repo). |
 | `botapi/` | `BotApiServer` | Server working dir: `server.log`, `tmp/`, per-bot cache and its own state (`td.binlog`...). |
 

@@ -17,6 +17,7 @@ UPLOAD FLOW  ("+" button or drag & drop)
     dialog opens (modal) and UploadWorker(paths, currentParent) starts on self.threadPool
     folders are opened up first (UploadWorker._scan), then for each file: stream one part (<= ~2 GB local, 20 MB cloud) -> TelegramManager.sendDocumentPart -> collect FilePart
                    (progress signals feed the dialog's two bars; Cancel aborts the stream)
+                   the file's SHA-256 is computed from the very bytes being sent (no second read)
     after ALL files are on Telegram: DatabaseManager.addTree() stores folders and files in ONE transaction.
     If the user cancels, nothing is written, not even the files that were already uploaded.
     when the worker ends it emits `finished` -> the dialog shows the summary -> loadFileList() refreshes the table;
@@ -80,6 +81,7 @@ DOWNLOAD (double-click or Enter on a file, right-click, or the toolbar's down ar
 from PySide6.QtWidgets import (QWidget, QLineEdit, QPushButton, QLabel, QFileDialog, QTableWidgetItem, QTableWidget, QAbstractItemView,
                                QInputDialog, QMessageBox, QMenu, QStyle, QApplication,
                                QDialog, QDialogButtonBox, QTreeWidget, QTreeWidgetItem, QVBoxLayout)
+import hashlib
 import sqlite3
 from PySide6.QtCore import Qt, Slot, QRunnable, QThreadPool, QObject, QEvent, Signal, QTimer
 from PySide6.QtGui import QPalette, QIcon, QDragEnterEvent, QDragMoveEvent, QDragLeaveEvent, QDropEvent, QKeySequence, QShortcut, QDrag, QBrush
@@ -195,6 +197,22 @@ class UploadCancelled(Exception):
     so `requests`/urllib3 let it through instead of wrapping it)."""
 
 
+class _HashingReader:
+    """Passes read() on to an open file and feeds everything that was read into `digest`, so the checksum
+    covers exactly the bytes that were sent. `count` is the number of bytes read so far."""
+
+    def __init__(self, fp, digest):
+        self._fp = fp
+        self._digest = digest
+        self.count = 0
+
+    def read(self, n: int = -1) -> bytes:
+        data = self._fp.read(n)
+        self._digest.update(data)
+        self.count += len(data)
+        return data
+
+
 @dataclass
 class UploadFailure:
     """A file or folder that could not be uploaded; enough to try it again (UploadWorker(retry=...))."""
@@ -306,8 +324,8 @@ class UploadWorker(QRunnable):
             result.failures.append(failure)
             self.signals.fileDone.emit(number, False)
 
-        #(folder it goes into, name, mime, parts) of files that are on Telegram
-        pending: list[tuple[tuple, str, str | None, list[FilePart]]] = []
+        #(folder it goes into, name, mime, sha256, parts) of files that are on Telegram
+        pending: list[tuple[tuple, str, str | None, str, list[FilePart]]] = []
         pendingPaths: list[Path] = []       #local file of each `pending` entry, for the failure list
         for number, (folder, path) in enumerate(files, len(unreadable) + 1):
             if self._cancel.is_set():
@@ -319,7 +337,7 @@ class UploadWorker(QRunnable):
                 self.signals.fileDone.emit(number, False)
                 continue
             try:
-                parts = self._uploadOne(tg, path, number, total)
+                sha256, parts = self._uploadOne(tg, path, number, total)
             except Exception as e:
                 if self._cancel.is_set():       #includes UploadCancelled and errors caused by the aborted stream
                     break
@@ -329,7 +347,7 @@ class UploadWorker(QRunnable):
                 result.failures.append(UploadFailure(str(path), folder, False, describeError(e)))
                 self.signals.fileDone.emit(number, False)
                 continue
-            pending.append((folder, path.name, mimetypes.guess_type(path.name)[0], parts))
+            pending.append((folder, path.name, mimetypes.guess_type(path.name)[0], sha256, parts))
             pendingPaths.append(path)
             self.signals.fileDone.emit(number, True)
 
@@ -418,8 +436,8 @@ class UploadWorker(QRunnable):
             self._lastEmit = now
             self.signals.fileProgress.emit(sent, total)
 
-    def _uploadOne(self, tg: TelegramManager, path: Path, number: int, fileCount: int) -> list[FilePart]:
-        """Upload one file part by part and return its parts. The caller registers them in the database.
+    def _uploadOne(self, tg: TelegramManager, path: Path, number: int, fileCount: int) -> tuple[str, list[FilePart]]:
+        """Upload one file part by part and return (SHA-256 of the file, its parts). The caller registers them in the database.
 
         Raises UploadCancelled (from inside the stream) if cancel() was called.
         """
@@ -452,7 +470,9 @@ class UploadWorker(QRunnable):
             self._report(sentBefore + sentInPart, total)
 
         parts: list[FilePart] = []
+        digest = hashlib.sha256()
         with open(path, 'rb') as currFile:
+            reader = _HashingReader(currFile, digest)
             order = 1
             remaining = total
             while remaining > 0:
@@ -465,9 +485,11 @@ class UploadWorker(QRunnable):
                 if local:
                     self.signals.fileWaiting.emit(sentBefore, total, order, partCount)
                 uploadLog.info("%s: uploading part %d/%d (%s)...", label, order, partCount, formatSize(size))
-                res = tg.sendDocumentPart(currFile, size, path.name, onBytes)
+                res = tg.sendDocumentPart(reader, size, path.name, onBytes)
                 if res == None:
                     raise RuntimeError(f"Telegram rejected part {order}/{partCount}")
+                if reader.count != sentBefore + size:     #the file got shorter after its size was read
+                    raise RuntimeError("the file changed while it was being uploaded")
                 result = res["result"]
                 doc = result["document"]
                 parts.append(FilePart(order, doc["file_id"], doc["file_unique_id"], result.get("message_id"), size))
@@ -478,7 +500,7 @@ class UploadWorker(QRunnable):
                 order += 1
                 self._report(sentBefore, total, force=True)     #this part is confirmed by Telegram
         self._report(total, total, force=True)
-        return parts
+        return digest.hexdigest(), parts
 
 
 class ExplorerWidget:

@@ -76,8 +76,8 @@ These come from the docstrings in `__main__.py`, `DatabaseService.py` and `paths
 ## Recipes
 
 ### Add a database column or table
-Follow "How to change the schema" in [DATABASE.md](DATABASE.md#how-to-change-the-schema). The key trap: `schema.sql` is only
-*applied* on fresh or legacy-v1 databases, so existing v2 databases need explicit migration code and a version bump.
+Follow "How to change the schema" in [DATABASE.md](DATABASE.md#how-to-change-the-schema). The key trap: there are no
+migrations, so any change to the schema **erases existing databases** on their next start.
 
 ### Add an explorer action (button, shortcut, menu entry)
 1. If it needs data changes, add a `DatabaseManager` method (one transaction via `transaction()`).
@@ -103,10 +103,9 @@ Model it on `DownloadWorker`: a `QRunnable` with its own `DatabaseManager`/`Tele
 `file_parts` row stores its size. Do not raise `CLOUD_PART_SIZE` above 20 MB: the hosted API refuses to download bigger
 parts, which would make new uploads impossible to fetch back. The download worker already refuses over-20 MB parts in cloud mode.
 
-### Implement "delete from Telegram too" (roadmap item 3)
+### Implement "delete from Telegram too" (roadmap item 2)
 `tg_message_id` is already stored, so the Bot API `deleteMessage` can be used. Beware: copies share messages (see
-[DATABASE.md](DATABASE.md#move-and-copy-_transfer)), so only delete a message when no other `file_parts` row references it. Messages from before the
-v1-to-v2 migration have `tg_message_id = NULL` and cannot be deleted this way. The Bot API also limits deleting old messages
+[DATABASE.md](DATABASE.md#move-and-copy-_transfer)), so only delete a message when no other `file_parts` row references it. The Bot API also limits deleting old messages
 (check the current Telegram documentation).
 
 ## Known quirks and traps
@@ -115,7 +114,7 @@ These were noticed while reading the code; none have been confirmed by running t
 
 | Where | What to know |
 |---|---|
-| `ExplorerWidget` class body | `db` and `tg` are created at **import** time. Importing the module opens (and may migrate) the database, which is why `__main__.py` imports the GUI lazily. Tests or tools that import it get that side effect. |
+| `ExplorerWidget` class body | `db` and `tg` are created at **import** time. Importing the module opens (and may erase an outdated) database, which is why `__main__.py` imports the GUI lazily. Tests or tools that import it get that side effect. |
 | `ExplorerWidget.show()` | Polls `getMe` up to 100 times on the **GUI thread** (the window freezes). It re-raises `BotApiError`; neither `show()` nor `Application.signal()` catches it, so a missing server binary surfaces as an uncaught exception in a Qt slot. |
 | Start-up screen | Does not check the token or chat id; a wrong value shows up as the explorer failing to connect, or as failing uploads (`sendDocument` returns `None`, logged as "Telegram sendDocument failed"). |
 | Cancelled / failed uploads | Their already-sent parts stay in the chat unreferenced. Deleting also leaves messages. No cleanup tool yet. |
@@ -148,10 +147,10 @@ Found by searching the sources for call sites; double-check before removing:
 | Upload "Telegram rejected part" | Topic `telegram` log shows the HTTP status and the first 300 characters of the body. Check part size vs. mode and the chat id. |
 | Download "database is missing parts" | The `file_parts` rows for that node are incomplete or sizes do not add up; inspect with `sqlite3 db.sqlite3` (`SELECT * FROM file_parts WHERE file_id = ?`). |
 | Stale or huge `botapi/` folder | Use **Clean temp files** in the download dialog (local mode) or delete the cache folders; never delete the server's `td.binlog`. |
-| Database error on start after upgrading | Migration is transactional and keeps `db.sqlite3.v1.bak`. Restore it and check the log topic `db`. |
+| File list is empty after upgrading | The schema changed, so the old database was erased (a warning is logged under topic `db`). |
 
 ## Roadmap
 
 The ideas (encryption, checksums, real deletion, restore, resume, queue, preview, trash, export...) are listed with rationale in the
-project [README](../README.md#roadmap--feature-ideas). The README suggests starting with encryption design, checksums, and real
+project [README](../README.md#roadmap--feature-ideas). The README suggests starting with encryption design and real
 deletion/orphan cleanup, because encryption in particular affects how data is stored from the beginning.

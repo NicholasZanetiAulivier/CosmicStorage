@@ -2,15 +2,17 @@
 
 HOW A FILE IS PUT TOGETHER
   Its parts (file_parts, in part_order) are appended one after another to a temporary '<random>.part' file in the
-  target folder. Only when every part arrived with the size stored in the database is it renamed to the real name,
-  so a failed or cancelled download never leaves a half file behind.
+  target folder. Only when every part arrived with the size stored in the database AND the SHA-256 of the joined
+  file equals the one stored at upload is it renamed to the real name, so a failed, cancelled or corrupted
+  download never leaves a file behind.
 
 NAMES ON DISK
   Nothing is overwritten: a file whose name is taken becomes 'name (2).ext'. A folder merges into an existing
   folder of the same name. Characters the operating system does not allow are replaced with '_'.
 
-CANCEL stops after the current block. Files that were already completed are kept.
+CANCEL stops after the current block (also while the checksum is verified). Files that were already completed are kept.
 """
+import hashlib
 import os
 import threading
 import uuid
@@ -85,6 +87,7 @@ class DownloadSignals(QObject):
     fileStarted : Signal = Signal(int, int, str, object)    #number (1-based), total files, name, size in bytes
     fileProgress : Signal = Signal(object, object)          #bytes of this file written, size of this file
     fileWaiting : Signal = Signal(object, object, int, int) #local mode: the server is fetching a part
+    fileVerifying : Signal = Signal(object, object)         #bytes checksummed so far, size of this file
     fileDone : Signal = Signal(int, bool)
     committing : Signal = Signal()                          #unused: a download writes nothing to the database
     finished : Signal = Signal(object)                      #DownloadResult; always emitted exactly once
@@ -205,6 +208,24 @@ class DownloadWorker(QRunnable):
             self._lastEmit = now
             self.signals.fileProgress.emit(done, total)
 
+    def _verify(self, path: Path, expected: str, total: int):
+        """Read the finished file back and compare its SHA-256 with the one taken at upload."""
+        digest = hashlib.sha256()
+        done = 0
+        self.signals.fileVerifying.emit(done, total)
+        with open(path, "rb") as f:
+            while block := f.read(1024 * 1024):
+                if self._cancel.is_set():
+                    raise DownloadCancelled()
+                digest.update(block)
+                done += len(block)
+                now = perf_counter()
+                if now - self._lastEmit >= self.PROGRESS_INTERVAL:
+                    self._lastEmit = now
+                    self.signals.fileVerifying.emit(done, total)
+        if digest.hexdigest() != expected:
+            raise RuntimeError("checksum mismatch: the downloaded data is corrupted")
+
     def _downloadOne(self, db: DatabaseManager, tg: TelegramManager, node: dict, folder: Path,
                      number: int, fileCount: int) -> Path:
         parts = db.getParts(node["id"])                 #ordered by part_order
@@ -237,6 +258,7 @@ class DownloadWorker(QRunnable):
                 if got != part.size:
                     raise RuntimeError(f"part {part.order} is incomplete ({got} of {part.size} bytes)")
                 self._report(done, total, force=True)
+            self._verify(temp, node["sha256"], total)
             final = freePath(folder, safeName(node["name"]))
             temp.rename(final)
             return final

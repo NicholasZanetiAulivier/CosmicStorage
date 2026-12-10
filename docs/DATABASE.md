@@ -5,7 +5,7 @@
 > authority. See [README.md](README.md) for the full notice.
 
 All SQL lives in `src/services/DatabaseService.py` (class `DatabaseManager`). The DDL is in `res/sql/schema.sql`.
-Current schema version: **2**, stored in `PRAGMA user_version`.
+Current schema version: **3**, stored in `PRAGMA user_version`.
 
 ## Tables
 
@@ -20,6 +20,7 @@ erDiagram
         integer is_directory "0 or 1"
         integer size_bytes "files only, trigger-maintained"
         text mime_type "files only"
+        text sha256 "files only, 64 hex chars"
         text created_at "UTC ISO 8601"
         text modified_at "UTC ISO 8601"
     }
@@ -43,6 +44,8 @@ erDiagram
   unique constraint also provides the index used to list a folder.
 * A `CHECK` forbids empty names, `.`/`..`, and names containing `/` or `\`. Folders must have `size_bytes = 0` and
   no `mime_type`.
+* **`sha256`** is the SHA-256 of the whole file (lowercase hex). A `CHECK` requires it for every file and forbids it
+  for folders. It is taken during upload and verified after download.
 * `created_at` is the upload time ("Date Added" in the UI); `modified_at` is bumped by trigger on rename/move.
   Both are UTC and formatted for display by `widgets.utils.formatTimestamp`.
 
@@ -104,7 +107,7 @@ both separate names; `.` is skipped; `..` goes up (the root stays the root); a f
   same name cannot collide with the folder being emptied (the `/A/A` to `/` case), then children are moved
   recursively and the source folder is deleted. It refuses to delete a folder that still has content, because
   deleting cascades.
-* **Copy never re-uploads.** `_copyOne` inserts new nodes and copies the `file_parts` rows (including
+* **Copy never re-uploads.** `_copyOne` inserts new nodes (keeping `sha256`) and copies the `file_parts` rows (including
   `tg_file_id` and `tg_message_id`). The tree is snapshotted *before* any write so a copy never picks up the copies it
   is making.
 
@@ -121,30 +124,28 @@ messages are **not** touched; they become orphans.
 * `addFile` / `addFiles`: one transaction, colliding names get `(2)` suffixes (also between files of the same batch).
 * `addTree(parentId, folders, files)`: folders and files in one transaction. `folders` are tuples of keys leading from
   `parentId` (parents before children, last element is the name, or `(anything, name)` for a top-level one so two
-  dropped folders with the same name stay distinct). `files` are `(folderKey, name, mime, parts)` with `()` meaning
+  dropped folders with the same name stay distinct). `files` are `(folderKey, name, mime, sha256, parts)` with `()` meaning
   `parentId`. Existing folders are merged into. Backslashes are replaced by `_`.
 
-## Migration (version 1 to 2)
+## No migrations: outdated databases are erased
 
-`createTable()` runs when `user_version < 2`:
+Every time a `DatabaseManager` is created, `createTable()` compares the database with `res/sql/schema.sql`:
 
-1. If `user_version == 0` and a table `files` exists, it is a v1 database: the file is copied to `db.sqlite3.v1.bak`.
-2. In **one transaction**: old tables are renamed `legacy_files` / `legacy_file_parts`, the v2 schema is created,
-   `_copyLegacyData()` copies the data, the legacy tables are dropped and `user_version` is set to 2. Any failure rolls
-   everything back and re-raises.
-3. Data mapping: old rowid *N* becomes node id *N+1* (id 1 is the new root); a NULL parent becomes the root; rows are
-   processed by `(layer, rowid)` so parents come first; illegal characters in names become `_`; duplicates get
-   `(2)` suffixes; naive local timestamps become UTC; the mime type is guessed from the name.
-4. A fresh database simply runs the schema.
+1. It is kept if `user_version` equals `SCHEMA_VERSION` **and** its tables, indexes and triggers match what the schema
+   file produces (comments and whitespace are ignored).
+2. A database with no tables gets the schema.
+3. Anything else is **deleted** (with `-journal` / `-wal` / `-shm` files) and created anew. Nothing is converted or
+   backed up. The Telegram messages remain, but nothing points at them any more.
+4. A file SQLite cannot read (damaged, locked) is left alone and the error is raised.
+
+This also applies to a database restored from an old Telegram backup.
 
 ## How to change the schema
 
-1. Edit `res/sql/schema.sql` and keep it **idempotent** (`IF NOT EXISTS`, `INSERT OR IGNORE`).
+1. Edit `res/sql/schema.sql`.
 2. Bump `DatabaseManager.SCHEMA_VERSION` (and the "version N" comments in `schema.sql`, `README.md`).
-3. Add a migration step in `createTable()` for existing databases. Today `createTable()` returns early when the
-   version is current and only knows the v1 to v2 conversion, so a new version needs real migration code, not just a new
-   DDL file: `CREATE TABLE IF NOT EXISTS` will not alter an existing table.
-4. Keep the copy of the old file before touching it (as the v1 migration does).
+3. Remember that this **erases every existing database**. If the data must survive a change, write a migration in
+   `createTable()` first.
 
 ## Things to keep in mind
 

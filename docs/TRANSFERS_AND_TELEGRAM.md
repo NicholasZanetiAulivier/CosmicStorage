@@ -59,6 +59,9 @@ Key points:
   so memory use stays small. Telegram's reply provides `file_id`, `file_unique_id` and `message_id`, saved in a
   `FilePart`. A `None` reply (HTTP error) raises `RuntimeError("Telegram rejected part ...")`.
   Empty (0-byte) files get zero parts and are registered anyway with a warning.
+* **Checksum.** `_HashingReader` feeds a SHA-256 with the bytes as they are read into the request, so the file is not
+  read twice. If fewer bytes could be read than the file had at the start, it fails with
+  `"the file changed while it was being uploaded"`.
 * **Commit is atomic and last.** After every file is on Telegram, `DatabaseManager.addTree()` writes all folders and
   files in one transaction. If the database write fails, all pending files are reported as failed.
 * **Cancel** (`UploadWorker.cancel()`): sets an event and aborts the in-flight request. Nothing is written to the
@@ -96,6 +99,8 @@ double-clicking a folder opens it, it does not download). `ExplorerWidget.downlo
    * In cloud mode, refuse files with any part over 20 MB (`"switch on local mode to download it"`).
    * Create `<random>.part` in the target folder, append each part in order via `TelegramManager.downloadPart`, check
      each returned byte count equals the stored part size.
+   * Read the joined file back and compare its SHA-256 with `nodes.sha256` (the dialog shows "Verifying checksum").
+     A difference fails the file with `"checksum mismatch: the downloaded data is corrupted"`.
    * Only then rename to the final name (`freePath` adds ` (2)`...; **nothing on disk is overwritten**). The temp file
      is deleted in a `finally`, so failures and cancels leave no half files. Completed files are kept on cancel.
 3. **Names on disk**: `safeName` replaces `/` and NUL, and on Windows also `<>:"\|?*`, control characters, trailing
@@ -106,8 +111,8 @@ double-clicking a folder opens it, it does not download). `ExplorerWidget.downlo
    server's cached downloads under `botapi/<bot>/documents|photos|...` and `botapi/tmp`, never its database or binlog.
    Parts of finished downloads are *moved* out of the cache, so what remains is mostly the debris of failed or cancelled runs.
 
-> **Integrity limits.** A download is verified only against stored part *sizes*. There are no checksums (roadmap item 2),
-> so silent corruption with the right length would not be detected.
+> **Integrity limits.** The checksum detects a difference between what was uploaded and what was saved. It cannot
+> repair it, and it only covers files when they are downloaded.
 
 ## `TelegramManager`
 
@@ -161,4 +166,4 @@ restore feature and no versioning: the chat just accumulates backups. To restore
 * Cancelled/failed uploads and deletes leave orphaned messages in the chat; no cleanup exists.
 * No resume: an interrupted multi-GB upload restarts from zero.
 * One transfer at a time, in a modal dialog.
-* No checksums, no duplicate detection, no encryption.
+* No duplicate detection, no encryption.

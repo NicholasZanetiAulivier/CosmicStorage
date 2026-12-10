@@ -21,10 +21,11 @@ forms a folder tree like Windows Explorer.
 | Delete (**Del** or right-click) with a confirmation listing what goes; the uploaded data stays in the Telegram chat | done |
 | Download (double-click a file, right-click, or the toolbar arrow): several items, folders recursively, parts joined in order into a folder you choose; nothing on disk is overwritten | done |
 | Uploading folders by drag & drop, with their subfolders (merges into existing folders) | done |
+| Checksums: a SHA-256 of every file is stored at upload and verified after download; a mismatch is reported and nothing is saved | done |
 
 ## Roadmap / feature ideas
 
-Not implemented yet. Roughly in order of value within each group; the first three under *Safety* are the suggested
+Not implemented yet. Roughly in order of value within each group; the items under *Safety* are the suggested
 starting point.
 
 ### Safety and data integrity
@@ -32,30 +33,28 @@ starting point.
 1. **Client-side encryption.** Parts are stored in the chat as they are. Encrypting each part before upload (for example
    AES-GCM with a key derived from a passphrase) would make the app safe for private data. This should be designed before
    much data is stored: existing files can only be encrypted by uploading them again.
-2. **Checksums.** Store a SHA-256 per file at upload and verify it after download. Today a download is only checked
-   against the stored part sizes, so silent corruption would go unnoticed.
-3. **Real deletion and orphan cleanup.** Delete only removes the index entry; the messages stay in the chat. Use the Bot
+2. **Real deletion and orphan cleanup.** Delete only removes the index entry; the messages stay in the chat. Use the Bot
    API's `deleteMessage` for an optional "delete from Telegram too", a trash with purge, and a cleanup of the parts left
    behind by cancelled or failed uploads.
-4. **Backup and restore.** The database is uploaded on quit, but there is no restore flow. Add a "Restore from Telegram
+3. **Backup and restore.** The database is uploaded on quit, but there is no restore flow. Add a "Restore from Telegram
    backup" action and periodic backups instead of only on a normal quit.
 
 ### Transfers
 
-5. **Resume.** A cancelled or failed upload discards everything and a multi-GB file restarts from zero. Record the confirmed
+4. **Resume.** A cancelled or failed upload discards everything and a multi-GB file restarts from zero. Record the confirmed
    parts and continue from the next one.
-6. **Queue and parallelism.** Transfers run one at a time in a modal dialog. A background queue with a small panel (several
+5. **Queue and parallelism.** Transfers run one at a time in a modal dialog. A background queue with a small panel (several
    files at once, pause and resume) would keep the explorer usable.
-7. **Duplicate detection.** With checksums, warn or skip when a file that is already stored is uploaded again.
+6. **Duplicate detection.** Using the stored checksums, warn or skip when a file that is already stored is uploaded again.
 
 ### Explorer
 
-8. **Search filters.** Search is a name regex only. Add filters for type, size and date, and saved searches.
-9. **Preview and open.** Double-click always downloads. Preview images and text, or download to a temporary folder and open.
-10. **Properties and storage view.** A properties dialog (total size, part count, upload date) and a usage summary by folder
+7. **Search filters.** Search is a name regex only. Add filters for type, size and date, and saved searches.
+8. **Preview and open.** Double-click always downloads. Preview images and text, or download to a temporary folder and open.
+9. **Properties and storage view.** A properties dialog (total size, part count, upload date) and a usage summary by folder
     or type.
-11. **Undo and trash.** Moves and deletes are immediate. A trash folder with restore would make mistakes recoverable.
-12. **Export.** Export a folder's index as JSON, or a manifest, so the data can be rebuilt without the app.
+10. **Undo and trash.** Moves and deletes are immediate. A trash folder with restore would make mistakes recoverable.
+11. **Export.** Export a folder's index as JSON, or a manifest, so the data can be rebuilt without the app.
 
 ### Smaller things
 
@@ -105,13 +104,13 @@ src/
   __main__.py              entry point; its docstring is the developer overview
   core/                    config.ini, logging, paths (dev vs PyInstaller), app signals
   services/
-    DatabaseService.py     all SQL (tree of nodes + file parts, schema migration)
+    DatabaseService.py     all SQL (tree of nodes + file parts, schema check)
     TelegramManager.py     Telegram Bot API client (sendDocument, getFile, ...)
     BotApiServer.py        runs the local telegram-bot-api server as a child process
   widgets/                 PySide6 screens: start-up, explorer, upload progress dialog
 res/
   ui/*.ui                  screens designed in Qt Designer (widgets are looked up by objectName)
-  sql/schema.sql           database schema (version 2)
+  sql/schema.sql           database schema (version 3)
   icon.png, icons/
 docs/LOCAL_BOT_API.md      local server setup, building, config reference, test checklist
 ```
@@ -132,6 +131,9 @@ Leave out `--add-binary` for a cloud-mode-only build. See
 
 ## Database
 
-SQLite, schema version 2: a `nodes` table (files and folders as an adjacency-list tree, root id 1) and
-`file_parts` (Telegram `file_id` of every part). Databases from the older version 1 are migrated
-automatically on first start; the original is kept as `db.sqlite3.v1.bak`.
+SQLite, schema version 3: a `nodes` table (files and folders as an adjacency-list tree, root id 1, with a
+SHA-256 for every file) and `file_parts` (Telegram `file_id` of every part).
+
+**There are no migrations.** A database with a different schema (including those of earlier versions of
+the app) is **erased** on start and an empty one is created, without a backup. The uploaded messages stay
+in the chat, but the app no longer lists them.

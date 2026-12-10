@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QPushButton
 from core.logger import getLogger
 from services.BotApiServer import BotApiServer
 from services.TelegramManager import TelegramManager
-from widgets.UploadProgressDialog import UploadProgressDialog
+from widgets.UploadProgressDialog import UploadProgressDialog, FILE_BAR_STEPS
 from widgets.utils import formatSize
 
 log = getLogger("ui")
@@ -47,6 +47,7 @@ class DownloadProgressDialog(UploadProgressDialog):
 
     def begin(self, worker, total: int, destination: str = ""):
         super().begin(worker, total, destination)
+        worker.signals.fileVerifying.connect(self.onFileVerifying)
         self.cleanButton.setVisible(False)
         self.cleanButton.setEnabled(True)
         self.statusLabel.setText("Downloading files...")
@@ -60,6 +61,14 @@ class DownloadProgressDialog(UploadProgressDialog):
         super().requestCancel()
         if self.running:
             self.noteLabel.setText("Stopping the download. Files already completed are kept.")
+
+    @Slot(object, object)
+    def onFileVerifying(self, done, total):
+        """All parts are here: the file bar starts over while the checksum is computed."""
+        self._stopWaiting()
+        done, total = int(done), int(total)
+        self.fileBar.setValue(FILE_BAR_STEPS if total <= 0 else min(FILE_BAR_STEPS, done * FILE_BAR_STEPS // total))
+        self.fileDetailLabel.setText(f"Verifying checksum: {formatSize(done)} / {formatSize(total)}")
 
     @Slot()
     def onWaitTick(self):

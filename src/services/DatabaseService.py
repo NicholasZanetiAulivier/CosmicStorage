@@ -3,7 +3,8 @@
 DATA MODEL (full DDL + comments in res/sql/schema.sql)
   nodes       one row per file OR directory, as a tree: parent_id -> parent directory.
               id 1 is the root directory (name '', parent NULL). Names are unique per directory
-              and case-insensitive. Files carry size_bytes (sum of their parts) and mime_type.
+              and case-insensitive. Files carry size_bytes (sum of their parts), mime_type and
+              sha256 (checksum of the whole file, verified after every download).
   file_parts  the Telegram pieces of a file: (file_id, part_order) -> tg_file_id, size, ...
 
 CONVENTIONS
@@ -13,20 +14,16 @@ CONVENTIONS
   * Rows are returned as plain dicts with the column names of `nodes` (+ 'location' for search hits).
   * A sqlite3 connection cannot be used from two threads: the GUI thread has one
     DatabaseManager (ExplorerWidget.db), each upload worker creates its own.
-  * Schema changes: edit res/sql/schema.sql (keep it idempotent), bump SCHEMA_VERSION, and add a
-    migration step in createTable() if existing databases need converting.
+  * Schema changes: edit res/sql/schema.sql and bump SCHEMA_VERSION. There are NO migrations: a database
+    whose version or schema differs is ERASED and created anew (see createTable()).
   * The database file is the only index of what is stored on Telegram; losing it loses the file list.
     ExplorerWidget.backupDatabase() uploads a copy to the chat on quit.
-  * Upgrading: a version-1 database (tables `files`/`file_parts`) is migrated to version 2 on first open;
-    the original is kept as db.sqlite3.v1.bak.
 """
 import mimetypes
 import re
-import shutil
 import sqlite3
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from pathlib import Path, PurePath
 
 from core.logger import getLogger
@@ -72,7 +69,7 @@ class DatabaseManager:
 
     DB_FILE = 'db.sqlite3'
     SCHEMA_FILE = 'sql/schema.sql'
-    SCHEMA_VERSION = 2
+    SCHEMA_VERSION = 3
     ROOT_ID = 1
 
     # ------------------------------------------------------------------ setup
@@ -82,7 +79,7 @@ class DatabaseManager:
         return dataDir() / DatabaseManager.DB_FILE
 
     def __init__(self):
-        """Open the database (creating/upgrading it if needed). Cheap when the schema is current."""
+        """Open the database, creating it if needed (an outdated one is erased first). Cheap when the schema is current."""
         self.connection = None
         self.createDB()
         self.createTable()
@@ -103,106 +100,67 @@ class DatabaseManager:
         return True
 
     def createTable(self):
-        """Create the schema on a fresh database, or upgrade a version-1 database."""
-        con = self.connection
-        version = con.execute("PRAGMA user_version").fetchone()[0]
-        if version >= DatabaseManager.SCHEMA_VERSION:
-            return                      #up to date: nothing to do (the common case)
+        """Make sure the database has the current schema.
 
-        hasLegacy = version == 0 and con.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'files'"
-        ).fetchone() is not None
-
-        if hasLegacy:
-            #Keep a copy of the old file before touching it
-            backup = DatabaseManager.dbPath().with_name(DatabaseManager.DB_FILE + '.v1.bak')
-            shutil.copy2(DatabaseManager.dbPath(), backup)
-            log.info("Old (version 1) database found, backed it up to %s and migrating...", backup)
-        else:
-            log.info("Creating database schema (version %d)", DatabaseManager.SCHEMA_VERSION)
-
+        A fresh database gets the schema. One with a different schema or version is ERASED and created
+        anew: nothing is migrated or backed up. A file that cannot be read at all (damaged, locked) is
+        not touched, the sqlite3 error is raised instead.
+        """
         with open(resPath(DatabaseManager.SCHEMA_FILE), encoding='utf-8') as f:
             schema = f.read()
 
-        prelude = "BEGIN;\n"
-        if hasLegacy:
-            prelude += (
-                "DROP INDEX IF EXISTS files_search;\n"
-                "ALTER TABLE file_parts RENAME TO legacy_file_parts;\n"
-                "ALTER TABLE files RENAME TO legacy_files;\n"
-            )
+        version = self.connection.execute("PRAGMA user_version").fetchone()[0]
+        existing = self._describeSchema(self.connection)
+        if version == DatabaseManager.SCHEMA_VERSION and existing == self._expectedSchema(schema):
+            return                      #up to date: nothing to do (the common case)
 
-        # Everything (rename, new schema, data copy, version bump) is one transaction.
-        con.isolation_level = None          # we control BEGIN/COMMIT ourselves in here
+        if existing:
+            log.warning("The database has a different schema (version %d, expected %d): ERASING it. "
+                        "The list of stored files starts empty.", version, DatabaseManager.SCHEMA_VERSION)
+            self._erase()
+
+        log.info("Creating database schema (version %d)", DatabaseManager.SCHEMA_VERSION)
         try:
-            con.executescript(prelude + schema)
-            if hasLegacy:
-                self._copyLegacyData()
-            con.execute(f"PRAGMA user_version = {DatabaseManager.SCHEMA_VERSION}")
-            con.execute("COMMIT")
-            log.info("Database ready (schema version %d)", DatabaseManager.SCHEMA_VERSION)
+            #One transaction, so a failure never leaves half a schema (which would be erased next time)
+            self.connection.executescript(
+                f"BEGIN;\n{schema}\nPRAGMA user_version = {DatabaseManager.SCHEMA_VERSION};\nCOMMIT;")
         except BaseException:
-            log.error("Database setup/migration failed, rolled back")
-            if con.in_transaction:
-                con.execute("ROLLBACK")
+            log.error("Database setup failed, rolled back")
+            self.connection.rollback()
             raise
-        finally:
-            con.isolation_level = ""
-
-    def _copyLegacyData(self):
-        """Version 1 -> 2: copy old `legacy_files`/`legacy_file_parts` into nodes/file_parts.
-
-        Old rowid N becomes node id N+1 (id 1 is the new root); a NULL parent becomes the root.
-        Rows are processed by (layer, rowid) so parents are inserted before their children.
-        Illegal names are cleaned and duplicates get ' (2)'-style suffixes.
-        """
-        con = self.connection
-        rows = con.execute(
-            "SELECT rowid, name, parent_id, created_at, is_directory FROM legacy_files ORDER BY layer, rowid"
-        ).fetchall()
-
-        taken: dict[int, set[str]] = {}     # names already used per new parent id
-        for r in rows:
-            newId = r["rowid"] + 1          # id 1 is the root
-            parent = DatabaseManager.ROOT_ID if r["parent_id"] is None else r["parent_id"] + 1
-            isDir = 1 if r["is_directory"] else 0
-
-            name = str(r["name"]).replace('/', '_').replace('\\', '_').strip() or '_'
-            if name in ('.', '..'):
-                name = '_'
-            used = taken.setdefault(parent, set())
-            candidate, n = name, 1
-            while candidate.casefold() in used:
-                n += 1
-                candidate = self._numberedName(name, n)
-            used.add(candidate.casefold())
-
-            stamp = self._legacyTimestamp(r["created_at"])
-            con.execute(
-                "INSERT INTO nodes (id, parent_id, name, is_directory, mime_type, created_at, modified_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                [newId, parent, candidate, isDir,
-                 None if isDir else mimetypes.guess_type(candidate)[0], stamp, stamp]
-            )
-
-        # The size trigger fills nodes.size_bytes while these rows are inserted.
-        con.execute(
-            "INSERT INTO file_parts (file_id, part_order, tg_file_id, tg_file_unique_id, size_bytes) "
-            "SELECT file_id + 1, part_order, part_id, part_unique_id, size_bytes "
-            "FROM legacy_file_parts ORDER BY file_id, part_order"
-        )
-        con.execute("DROP TABLE legacy_file_parts")
-        con.execute("DROP TABLE legacy_files")
-        log.info("Migrated %d old entries into the new tree", len(rows))
 
     @staticmethod
-    def _legacyTimestamp(value) -> str:
+    def _describeSchema(connection) -> dict[tuple[str, str], str]:
+        """{(type, name): SQL} of every table, index, trigger and view, ignoring comments and layout."""
+        rows = connection.execute(
+            "SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite~_%' ESCAPE '~'"
+        ).fetchall()
+
+        def normalise(sql: str) -> str:
+            #String literals are matched too, so that a '--' inside one is not taken for a comment
+            sql = re.sub(r"('(?:[^']|'')*')|--[^\n]*", lambda m: m.group(1) or "", sql)
+            return " ".join(sql.split())
+
+        return {(r[0], r[1]): normalise(r[2]) for r in rows}
+
+    @staticmethod
+    def _expectedSchema(schema: str) -> dict[tuple[str, str], str]:
+        """What _describeSchema() says about a database freshly made from `schema`."""
+        reference = sqlite3.connect(":memory:")
         try:
-            when = datetime.fromisoformat(str(value))       # old rows: naive local time
-            when = when.astimezone(timezone.utc)
-        except ValueError:
-            when = datetime.now(timezone.utc)
-        return when.strftime('%Y-%m-%dT%H:%M:%S.') + f"{when.microsecond // 1000:03d}Z"
+            reference.executescript(schema)
+            return DatabaseManager._describeSchema(reference)
+        finally:
+            reference.close()
+
+    def _erase(self):
+        """Delete the database file (and SQLite's side files) and open a new, empty one."""
+        self.connection.close()
+        self.connection = None
+        path = DatabaseManager.dbPath()
+        for suffix in ("", "-journal", "-wal", "-shm"):
+            path.with_name(path.name + suffix).unlink(missing_ok=True)
+        self.createDB()
 
     # -------------------------------------------------------------- low level
 
@@ -239,7 +197,7 @@ class DatabaseManager:
 
     # ---------------------------------------------------------------- reading
 
-    _NODE_COLUMNS = "id, parent_id, name, is_directory, size_bytes, mime_type, created_at, modified_at"
+    _NODE_COLUMNS = "id, parent_id, name, is_directory, size_bytes, mime_type, sha256, created_at, modified_at"
 
     def listChildren(self, parentId: int) -> list[dict]:
         """Direct children of a directory, folders first, then by name (case-insensitive)."""
@@ -521,8 +479,8 @@ class DatabaseManager:
                 self._copyOne(con, child, newId, result)
         else:
             newName = self._uniqueName(destId, name)
-            newId = con.execute("INSERT INTO nodes (parent_id, name, is_directory, mime_type) VALUES (?, ?, 0, ?)",
-                                [destId, newName, node["mime_type"]]).lastrowid
+            newId = con.execute("INSERT INTO nodes (parent_id, name, is_directory, mime_type, sha256) VALUES (?, ?, 0, ?, ?)",
+                                [destId, newName, node["mime_type"], node["sha256"]]).lastrowid
             con.execute(
                 "INSERT INTO file_parts (file_id, part_order, tg_file_id, tg_file_unique_id, tg_message_id, size_bytes) "
                 "SELECT ?, part_order, tg_file_id, tg_file_unique_id, tg_message_id, size_bytes "
@@ -539,35 +497,35 @@ class DatabaseManager:
         log.info("Directory created: %s", self.getPath(dirId))
         return dirId
 
-    def addFile(self, parentId: int, name: str, mimeType: str | None, parts: list[FilePart]) -> int:
+    def addFile(self, parentId: int, name: str, mimeType: str | None, sha256: str, parts: list[FilePart]) -> int:
         """Register a fully uploaded file and its parts atomically.
 
         If the name is already used in that directory a free one is chosen ('a (2).txt').
         The file's size_bytes is filled in by the database from the parts.
         """
         with self.transaction() as con:
-            fileId = self._insertFile(con, parentId, name, mimeType, parts)
+            fileId = self._insertFile(con, parentId, name, mimeType, sha256, parts)
         log.debug("Registered file id %d with %d part(s)", fileId, len(parts))
         return fileId
 
-    def addFiles(self, parentId: int, files: list[tuple[str, str | None, list[FilePart]]]) -> list[int]:
+    def addFiles(self, parentId: int, files: list[tuple[str, str | None, str, list[FilePart]]]) -> list[int]:
         """Register several fully uploaded files in ONE transaction: all of them or none of them.
 
-        `files` is a list of (name, mimeType, parts). Used by the upload batch, which only touches
+        `files` is a list of (name, mimeType, sha256, parts). Used by the upload batch, which only touches
         the database after every file is on Telegram, so a cancelled batch leaves no trace here.
         Names that collide (also between files of the same batch) get ' (2)'-style suffixes.
         Returns the new node ids in the same order.
         """
         with self.transaction() as con:
-            ids = [self._insertFile(con, parentId, name, mime, parts) for name, mime, parts in files]
+            ids = [self._insertFile(con, parentId, name, mime, sha256, parts) for name, mime, sha256, parts in files]
         log.debug("Registered %d file(s) in one transaction", len(ids))
         return ids
 
-    def addTree(self, parentId: int, folders: list[tuple], files: list[tuple[tuple, str, str | None, list[FilePart]]]) -> list[int]:
+    def addTree(self, parentId: int, folders: list[tuple], files: list[tuple[tuple, str, str | None, str, list[FilePart]]]) -> list[int]:
         """Like addFiles, but also creates folders, all in ONE transaction.
 
         `folders` are tuples of keys leading from `parentId` to a folder, parents before children; the last key is
-        the folder's name, or (anything, name) for a top-level one. `files` is a list of (folder, name, mimeType, parts),
+        the folder's name, or (anything, name) for a top-level one. `files` is a list of (folder, name, mimeType, sha256, parts),
         folder () meaning `parentId`. A folder that already exists (case-insensitive) is merged into; only files get
         ' (2)' names. If a FILE has the folder's name, the folder uses 'name (2)'. Returns the new FILE ids.
         """
@@ -580,19 +538,19 @@ class DatabaseManager:
                 parent = ids[folder[:-1]]
                 existing, name = self._folderSlot(parent, name)
                 ids[folder] = existing or self._insertFolder(con, parent, name)
-            fileIds = [self._insertFile(con, ids[folder], name.replace("\\", "_"), mime, parts)
-                       for folder, name, mime, parts in files]
+            fileIds = [self._insertFile(con, ids[folder], name.replace("\\", "_"), mime, sha256, parts)
+                       for folder, name, mime, sha256, parts in files]
         log.debug("Registered %d file(s) across %d folder(s) in one transaction", len(fileIds), len(folders))
         return fileIds
 
-    def _insertFile(self, con, parentId: int, name: str, mimeType: str | None, parts: list[FilePart]) -> int:
+    def _insertFile(self, con, parentId: int, name: str, mimeType: str | None, sha256: str, parts: list[FilePart]) -> int:
         """The INSERTs behind addFile/addFiles. Must be called inside transaction()."""
         finalName = self._uniqueName(parentId, name)
         if finalName != name:
             log.info("Name '%s' already exists in that directory, using '%s'", name, finalName)
         fileId = con.execute(
-            "INSERT INTO nodes (parent_id, name, is_directory, mime_type) VALUES (?, ?, 0, ?)",
-            [parentId, finalName, mimeType]
+            "INSERT INTO nodes (parent_id, name, is_directory, mime_type, sha256) VALUES (?, ?, 0, ?, ?)",
+            [parentId, finalName, mimeType, sha256]
         ).lastrowid
         con.executemany(
             "INSERT INTO file_parts (file_id, part_order, tg_file_id, tg_file_unique_id, tg_message_id, size_bytes) "

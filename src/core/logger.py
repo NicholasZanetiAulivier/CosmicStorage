@@ -6,7 +6,7 @@ Usage in any module:
     log = getLogger("upload")            # short, topic-style name: app, config, db, telegram, upload, ui, ...
     log.info("Uploading %s", name)       # use %-style args, not f-strings, so formatting is lazy
 
-Levels: INFO = important user-visible actions (startup, uploads, DB migrations, backups),
+Levels: INFO = important user-visible actions (startup, uploads, database erase/creation, backups),
         DEBUG = chatty details (listing a folder, opening a DB connection),
         WARNING/ERROR = something was skipped or failed (use log.exception(...) inside except
         blocks to include the traceback).
