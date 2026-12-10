@@ -43,19 +43,21 @@ for the code:
 
 ## Release build (GitHub Actions)
 
-`.github/workflows/build-windows.yml` builds on `windows-latest`: PyInstaller (`CosmicStorage.exe`, one-folder build) -> zip -> MSI
-(WiX, `installer/CosmicStorage.wxs`). It runs on `v*` tags (and attaches the zip and MSI to a GitHub Release), on manual runs, and on
+`.github/workflows/build-windows.yml` builds on `windows-latest`: PyInstaller (`CosmicStorage.exe`, one-folder build) -> zip -> setup wizard
+(`CosmicStorage-<version>-win64-setup.exe`, Inno Setup, `installer/CosmicStorage.iss`). It runs on `v*` tags (and attaches the zip and the setup to a GitHub Release), on manual runs, and on
 pull requests that touch the build inputs.
 
 * **Version** comes from the tag (`v1.2.3` -> `1.2.3`), the manual input, or `0.0.<run number>`.
 * **Local server binary**: `bin/telegram-bot-api.exe` from the repository (and any `.dll` beside it) is bundled with
   `--add-binary ...;bin`, so local mode works out of the box. The build fails if the file is missing or suspiciously small
   (for example an un-fetched Git LFS pointer; the checkout step enables LFS).
-* **User data is never packaged.** `config.ini` and `db.sqlite3` are created by the app in `%LocalAppData%\CosmicStorage`, are not in the MSI,
-  and are therefore left alone by upgrades and uninstalls. The workflow checks the MSI's file table for them.
-* **Per-machine install** into `C:\Program Files\CosmicStorage` (asks for admin rights). The workflow checks that the MSI's
-  `INSTALLFOLDER` sits under `ProgramFiles64Folder`.
-* **Never change `UpgradeCode`** in the `.wxs`; it is what lets a new MSI replace an older one.
+* **User data is never packaged.** `config.ini` and `db.sqlite3` are created by the app in `%LocalAppData%\CosmicStorage`, are not in the setup,
+  and are therefore left alone by upgrades and uninstalls. The workflow's test step installs the setup silently, uninstalls it,
+  and checks that a `config.ini` in the data folder survived.
+* **Per-machine install** into `C:\Program Files\CosmicStorage` (asks for admin rights); the test step checks that
+  `CosmicStorage.exe` lands there.
+* **Never change `AppId`** in the `.iss`; it is what lets a new setup upgrade an older install in place. An install made
+  with the old MSI is not recognised by the setup, so uninstall it first.
 
 ## Conventions
 

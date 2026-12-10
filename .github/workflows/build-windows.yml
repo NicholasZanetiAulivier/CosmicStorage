@@ -1,9 +1,9 @@
 name: Build Windows release
 
-# Builds CosmicStorage.exe with PyInstaller, zips it, and wraps the same files in an MSI (WiX).
-# The MSI never contains config.ini / db.sqlite3, so updates and uninstalls leave the user's data alone
-# (see installer/CosmicStorage.wxs). The MSI installs per machine into C:\Program Files\CosmicStorage; the app keeps its
-# data in %LocalAppData%\CosmicStorage (src/core/paths.py).
+# Builds CosmicStorage.exe with PyInstaller, zips it, and wraps the same files in a setup wizard (Inno Setup).
+# The setup never contains config.ini / db.sqlite3, so updates and uninstalls leave the user's data alone
+# (see installer/CosmicStorage.iss). It installs for all users into C:\Program Files\CosmicStorage; the app keeps
+# its data in %LocalAppData%\CosmicStorage (src/core/paths.py). A test step installs and uninstalls it silently.
 #
 # Runs on: tags like v1.2.3 (also publishes a GitHub Release), manual runs, and pull requests touching the build.
 #
@@ -52,7 +52,7 @@ jobs:
         env:
           INPUT_VERSION: ${{ github.event.inputs.version }}
         run: |
-          # MSI versions must be numeric x.y.z. Tag v1.2.3 / v1.2.3-beta -> 1.2.3.
+          # Setup versions must be numeric x.y.z. Tag v1.2.3 / v1.2.3-beta -> 1.2.3.
           $raw = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { $env:INPUT_VERSION }
           if ($raw -match '(\d+)\.(\d+)\.(\d+)') {
             $version = "$($Matches[1]).$($Matches[2]).$($Matches[3])"
@@ -100,46 +100,40 @@ jobs:
           Compress-Archive -Path dist/CosmicStorage -DestinationPath $zip
           "ZIP_NAME=$zip" >> $env:GITHUB_ENV
 
-      - name: Install WiX
-        run: dotnet tool install --global wix --version 5.0.2
-
-      - name: Build the MSI
+      - name: Build the setup wizard (Inno Setup)
         run: |
-          $msi = "CosmicStorage-${{ steps.ver.outputs.version }}-win64.msi"
-          $src = (Resolve-Path dist/CosmicStorage).Path          # absolute, backslashes: no doubt about what it is relative to
-          wix --version
-          wix build installer/CosmicStorage.wxs `
-            -d Version=${{ steps.ver.outputs.version }} `
-            -d "SourceDir=$src" `
-            -arch x64 `
-            -o $msi
-          if (-not (Test-Path $msi)) { throw "MSI was not produced" }
-          "MSI_NAME=$msi" >> $env:GITHUB_ENV
-
-      - name: Check the MSI does not contain config.ini or db.sqlite3
-        run: |
-          $installer = New-Object -ComObject WindowsInstaller.Installer
-          $db   = $installer.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $installer, @((Resolve-Path $env:MSI_NAME).Path, 0))
-          $view = $db.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $db, @('SELECT FileName FROM File'))
-          $view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, $null) | Out-Null
-          $names = @()
-          while ($rec = $view.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $view, $null)) {
-            $names += $rec.GetType().InvokeMember('StringData', 'GetProperty', $null, $rec, 1)
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --no-progress -y
+            if ($LASTEXITCODE -ne 0) { throw "Could not install Inno Setup" }
           }
-          "MSI contains $($names.Count) files"
-          $bad = $names | Where-Object { $_ -match 'config\.ini|db\.sqlite3' }
-          if ($bad) { throw "MSI must not contain user data files: $bad" }
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found at $iscc" }
+          $name = "CosmicStorage-${{ steps.ver.outputs.version }}-win64-setup"
+          $src  = (Resolve-Path dist/CosmicStorage).Path      # absolute, backslashes
+          $icon = (Resolve-Path build/icon.ico).Path
+          & $iscc "/DAppVersion=${{ steps.ver.outputs.version }}" "/DSourceDir=$src" "/DOutputName=$name" "/DIconFile=$icon" installer/CosmicStorage.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+          $setup = "$name.exe"
+          if (-not (Test-Path $setup)) { throw "$setup was not produced" }
+          "SETUP_NAME=$setup" >> $env:GITHUB_ENV
 
-      - name: Check the MSI installs into Program Files
+      - name: Test the setup wizard (silent install, keep user data on uninstall)
         run: |
-          $installer = New-Object -ComObject WindowsInstaller.Installer
-          $db   = $installer.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $installer, @((Resolve-Path $env:MSI_NAME).Path, 0))
-          $view = $db.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $db, @("SELECT Directory_Parent FROM Directory WHERE Directory = 'INSTALLFOLDER'"))
-          $view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, $null) | Out-Null
-          $rec = $view.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $view, $null)
-          $parent = $rec.GetType().InvokeMember('StringData', 'GetProperty', $null, $rec, 1)
-          "INSTALLFOLDER parent: $parent"
-          if ($parent -ne 'ProgramFiles64Folder') { throw "MSI installs into '$parent', expected ProgramFiles64Folder" }
+          $dir  = Join-Path $env:ProgramFiles 'CosmicStorage'
+          $data = Join-Path $env:LOCALAPPDATA 'CosmicStorage'
+          $p = Start-Process -FilePath (Resolve-Path $env:SETUP_NAME).Path -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/LOG=setup-install.log' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Install failed with exit code $($p.ExitCode)" }
+          if (-not (Test-Path "$dir\CosmicStorage.exe")) { throw "CosmicStorage.exe is not in $dir" }
+          if (Get-ChildItem $dir -Recurse -Include config.ini, db.sqlite3 -ErrorAction SilentlyContinue) { throw "User data files were installed" }
+
+          # Pretend the user has data, then uninstall: it must survive.
+          New-Item -ItemType Directory -Force $data | Out-Null
+          Set-Content "$data\config.ini" '[TELEGRAM]'
+          $p = Start-Process -FilePath "$dir\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Uninstall failed with exit code $($p.ExitCode)" }
+          if (Test-Path "$dir\CosmicStorage.exe") { throw "CosmicStorage.exe is still installed after uninstall" }
+          if (-not (Test-Path "$data\config.ini")) { throw "Uninstall removed the user's data" }
+          Remove-Item $data -Recurse -Force
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
@@ -147,8 +141,8 @@ jobs:
           name: CosmicStorage-${{ steps.ver.outputs.version }}-windows
           path: |
             ${{ env.ZIP_NAME }}
-            ${{ env.MSI_NAME }}
-            *.log
+            ${{ env.SETUP_NAME }}
+            setup-install.log
           if-no-files-found: error
 
       - name: Publish GitHub Release
@@ -157,5 +151,5 @@ jobs:
         with:
           files: |
             ${{ env.ZIP_NAME }}
-            ${{ env.MSI_NAME }}
+            ${{ env.SETUP_NAME }}
           generate_release_notes: true
