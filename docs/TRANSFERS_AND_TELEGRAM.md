@@ -179,6 +179,11 @@ Details that are easy to trip over:
 * `downloadPart` in local mode **moves** the cached file when the destination is empty (so a one-part file is not
   copied), otherwise copies it and unlinks the cache file. The first download of a part consumes it from the cache; downloading the same
   file again makes the server fetch it from Telegram again.
+* **Rate limit.** Telegram soft-limits a bot to about one message per second per chat, so `sendDocument` calls
+  `_waitForUploadSlot()` right before sending: an upload starts at least `UPLOAD_INTERVAL` (1 s) after the previous
+  one started. The state is module-level, so it is shared by all `TelegramManager` instances (upload workers, the
+  explorer's backup on quit). Every attempt counts, retries included. A part that takes longer than a second to
+  send is never delayed; only short uploads (small files, the database backup) wait.
 * One `TelegramManager` instance holds one in-flight connection (`self._conn`); that is why each worker has its own.
 
 ### Database backup

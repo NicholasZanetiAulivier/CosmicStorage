@@ -18,6 +18,8 @@ SECURITY: self.baseUrl contains the bot token. Never log it or any URL built fro
 import io
 import shutil
 import socket
+import threading
+import time
 from json import loads
 from pathlib import Path
 
@@ -35,6 +37,27 @@ log = getLogger("telegram")
 CLOUD_PART_SIZE = 20_000_000        #hosted Bot API: uploads could be 50 MB, but downloads are limited to 20 MB, so parts are 20 MB
 LOCAL_PART_SIZE = 200_000_000       #local Bot API server: parts are 200 MB (the server itself would accept up to 2000 MB)
 CLOUD_HOST = "https://api.telegram.org"
+UPLOAD_INTERVAL = 1.0               #seconds: a bot may send about one message per second to a chat (https://core.telegram.org/bots/faq)
+
+#Shared by every TelegramManager (each upload worker has its own instance, and the explorer has one for the
+#backup on quit), so the limit holds for the whole process.
+_uploadLock = threading.Lock()
+_nextUpload = 0.0                   #time.monotonic() before which no upload may start
+
+
+def _waitForUploadSlot():
+    """Block until at least UPLOAD_INTERVAL seconds have passed since the previous upload started.
+
+    Every sendDocument call, retries included, takes one slot. The slot is reserved under the lock and the
+    sleep happens outside it, so concurrent callers are lined up one second apart instead of all waking at once.
+    """
+    global _nextUpload
+    with _uploadLock:
+        start = max(time.monotonic(), _nextUpload)
+        _nextUpload = start + UPLOAD_INTERVAL
+    delay = start - time.monotonic()
+    if delay > 0:
+        time.sleep(delay)
 
 
 class _Slice:
@@ -117,6 +140,9 @@ class TelegramManager:
         (file_id, file_unique_id, file_size) and the chat message id at result["result"]["message_id"].
         Returns None if Telegram answered with an error.
 
+        Uploads are spaced at least UPLOAD_INTERVAL (1 s) apart, process-wide (see _waitForUploadSlot): this call
+        waits for its turn right before sending, so it can take up to a second longer than the transfer itself.
+
         `onProgress(bytesJustSent)` is called after every chunk written to the socket (see _postWithProgress);
         raising from it aborts the upload and the exception propagates.
         """
@@ -125,6 +151,7 @@ class TelegramManager:
         #The multipart body is built by requests exactly as before (`files=`; it holds one part in memory),
         #but it is not handed to requests to send. _postWithProgress writes it to the socket in chunks.
         prepared = Request("POST", f"{self.baseUrl}/sendDocument", files={"document": file}, data={"chat_id": self.chatId}).prepare()
+        _waitForUploadSlot()
         status, text = self._postWithProgress(prepared, onProgress)
         if status == 200:
             return loads(text)
