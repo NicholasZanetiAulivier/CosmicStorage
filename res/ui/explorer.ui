@@ -158,6 +158,19 @@
       </widget>
      </item>
      <item>
+      <widget class="QPushButton" name="driveButton">
+       <property name="toolTip">
+        <string>Google Drive backup (optional)</string>
+       </property>
+       <property name="text">
+        <string>Drive</string>
+       </property>
+       <property name="flat">
+        <bool>true</bool>
+       </property>
+      </widget>
+     </item>
+     <item>
       <widget class="QPushButton" name="importButton">
        <property name="toolTip">
         <string>Restore the file list (and settings, key) from a backup</string>

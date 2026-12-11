@@ -232,3 +232,9 @@ botapi/
 *.csdb
 *.before-import
 encryption.key*
+
+# Google Drive sync (secrets and local state)
+gdrive.json
+sync_state.json
+sync_bases/
+db.sqlite3.before-sync

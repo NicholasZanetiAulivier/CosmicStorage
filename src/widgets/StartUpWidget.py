@@ -171,9 +171,10 @@ class StartUpWidget:
         self.page.setVisible(False)
 
     def loadSettings(self):
-        """Refill the fields from config.ini (after an import replaced it)."""
+        """Refill the fields from config.ini (after an import or a Drive sync changed it)."""
         for field, key in ((self.botToken, "BOT_TOKEN"), (self.chatId, "CHAT_ID"), (self.apiId, "API_ID"), (self.apiHash, "API_HASH")):
             field.setText((optionalReadConfig("TELEGRAM", key) or "").strip())
+        self.apiGroup.setChecked(localModeEnabled())
 
     @Slot()
     def handleImport(self):

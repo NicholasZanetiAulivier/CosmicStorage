@@ -113,6 +113,29 @@ def installKey(key: bytes):
     _writeKey(key)
 
 
+def addKey(key: bytes):
+    """Remember another computer's key, for DEcrypting only. The current key stays the one used to encrypt."""
+    if key == loadOrCreateKey():
+        return
+    path = keyPath().with_name(f"{KEY_FILE}.{keyId(key).hex()}.old")    #the same name installKey() uses
+    if not path.exists():
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="ascii") as f:
+            f.write(key.hex() + "\n")
+        log.info("Added another encryption key next to the current one")
+
+
+def otherKeys() -> list[bytes]:
+    """Every readable key besides the current one (replaced by an import, or added by sync)."""
+    keys = []
+    for path in sorted(keyPath().parent.glob(f"{KEY_FILE}.*.old")):
+        try:
+            keys.append(parseKey(path.read_text(encoding="ascii", errors="replace")))
+        except (CryptoError, OSError):
+            log.warning("Ignored an unreadable old key file")
+    return keys
+
+
 # --------------------------------------------------------------- encryption
 
 def _chunkCount(size: int) -> int:
@@ -201,8 +224,11 @@ def decryptStream(source, destination, key: bytes, onProgress=None):
     header = _readExactly(source, HEADER_SIZE)
     if len(header) != HEADER_SIZE or not header.startswith(MAGIC):
         raise CryptoError("the data is not encrypted by CosmicStorage or is damaged")
-    if header[len(MAGIC):len(MAGIC) + KEY_ID_SIZE] != keyId(key):
-        raise CryptoError("it was encrypted with a different key (import the backup that has that key)")
+    wanted = header[len(MAGIC):len(MAGIC) + KEY_ID_SIZE]
+    if wanted != keyId(key):        #e.g. a file uploaded by another computer that shares this file list
+        key = next((k for k in otherKeys() if keyId(k) == wanted), None)
+        if key is None:
+            raise CryptoError("it was encrypted with a different key (import the backup that has that key)")
     cipher = _cipher(key, header[-SALT_SIZE:])
     block = _readExactly(source, CHUNK_SIZE + TAG_SIZE)
     index = 0

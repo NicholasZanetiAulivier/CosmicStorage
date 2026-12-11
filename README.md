@@ -26,6 +26,11 @@ forms a folder tree like Windows Explorer.
 | A failed part of an upload or download is retried up to 5 times (waiting 2-30 s between tries) before the file is put on the failed list | done |
 | Checksums: a SHA-256 of every file is stored at upload and verified after download; a mismatch is reported and nothing is saved | done |
 
+## Google Drive backup (optional)
+
+The file list can be backed up to Google Drive and synced between computers, using your own Google OAuth client.
+The backups are not encrypted. See [docs/GOOGLE_DRIVE.md](docs/GOOGLE_DRIVE.md).
+
 ## Roadmap / feature ideas
 
 Not implemented yet. Roughly in order of value within each group; the items under *Safety* are the suggested

@@ -19,6 +19,8 @@ CONVENTIONS
   * The database file is the only index of what is stored on Telegram; losing it loses the file list.
     ExplorerWidget.backupDatabase() uploads a copy to the chat on quit.
 """
+import hashlib
+import json
 import mimetypes
 import re
 import sqlite3
@@ -54,6 +56,11 @@ class MoveResult:
     unchanged: int = 0                                      #nodes that were already in the target directory (left alone)
     renamed: list[tuple[str, str]] = field(default_factory=list)   #(old name, new name) of files that got a ' (2)' suffix
     blocked: list[tuple[str, str]] = field(default_factory=list)   #(name, reason) of items that were NOT moved
+
+
+def treeHash(tree: dict[int, dict]) -> str:
+    """Fingerprint of everything a tree (see DatabaseManager.readTree) says, independent of how SQLite laid it out."""
+    return hashlib.sha256(json.dumps([tree[i] for i in sorted(tree)], sort_keys=True).encode()).hexdigest()
 
 
 def _regexp(pattern, item):
@@ -314,6 +321,62 @@ class DatabaseManager:
             [fileId]
         ).fetchall()
         return [FilePart(r[0], r[1], r[2], r[3], r[4]) for r in rows]
+
+    # ------------------------------------------------- whole tree (used by sync)
+
+    @staticmethod
+    def _selectTree(con) -> dict[int, dict]:
+        tree = {}
+        for r in con.execute("SELECT id, parent_id, name, is_directory, mime_type, sha256, created_at, modified_at "
+                             "FROM nodes WHERE id <> 1"):
+            tree[r[0]] = {"id": r[0], "parent": r[1], "name": r[2], "dir": bool(r[3]), "mime": r[4], "sha256": r[5],
+                          "created": r[6], "modified": r[7], "parts": []}
+        for r in con.execute("SELECT file_id, part_order, tg_file_id, tg_file_unique_id, tg_message_id, size_bytes "
+                             "FROM file_parts ORDER BY file_id, part_order"):
+            tree[r[0]]["parts"].append(list(r[1:]))
+        return tree
+
+    @staticmethod
+    def readTree(path: Path | None = None) -> tuple[dict[int, dict], int]:
+        """({id: node with its parts}, application_id) of a database file (default: the live one). The root is left out."""
+        con = sqlite3.connect(path or DatabaseManager.dbPath())
+        try:
+            con.execute("BEGIN")        #both SELECTs see the same state
+            return DatabaseManager._selectTree(con), con.execute("PRAGMA application_id").fetchone()[0]
+        finally:
+            con.close()
+
+    def setApplicationId(self, value: int):
+        """A number in the database file's header (not part of the schema). Sync uses it to recognise its database."""
+        self.connection.execute(f"PRAGMA application_id = {int(value)}")
+        self.connection.commit()
+
+    def replaceTree(self, tree: dict[int, dict], expectedHash: str) -> bool:
+        """Replace every file and folder with `tree`, in one transaction. Does nothing and returns False if the
+        database no longer has the content `expectedHash` (see treeHash), i.e. it changed in the meantime."""
+        with self.transaction() as con:
+            if treeHash(self._selectTree(con)) != expectedHash:
+                return False
+            con.execute("DELETE FROM nodes WHERE id <> 1")
+            children: dict[int, list[dict]] = {}
+            for node in tree.values():
+                children.setdefault(node["parent"], []).append(node)
+            inserted, pending = 0, [self.ROOT_ID]
+            while pending:                              #parents before children
+                for n in children.get(pending.pop(), []):
+                    con.execute(
+                        "INSERT INTO nodes (id, parent_id, name, is_directory, mime_type, sha256, created_at, modified_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        [n["id"], n["parent"], n["name"], int(n["dir"]), n["mime"], n["sha256"], n["created"], n["modified"]])
+                    con.executemany(
+                        "INSERT INTO file_parts (file_id, part_order, tg_file_id, tg_file_unique_id, tg_message_id, "
+                        "size_bytes) VALUES (?, ?, ?, ?, ?, ?)", [[n["id"], *p] for p in n["parts"]])
+                    inserted += 1
+                    pending.append(n["id"])
+            if inserted != len(tree):                   #rolls everything back
+                raise sqlite3.IntegrityError("the file tree has entries that are not connected to the root")
+        log.info("Replaced the file list (%d entries)", len(tree))
+        return True
 
     # ---------------------------------------------------------------- writing
 

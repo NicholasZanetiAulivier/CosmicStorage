@@ -60,6 +60,9 @@ STATE: self.currentParent is the id of the directory being shown (DatabaseManage
 The toolbar's "Start Up" button (backButton) sends Signals.GO_TO_START_UP; Application then shows the
 start-up screen again. It is disabled while an upload runs.
 
+GOOGLE DRIVE (toolbar "Drive", optional): widgets/DriveController.py may replace the file list while the explorer is idle
+(not busy, not renaming, no dialog), then calls reloadAfterSync().
+
 On quit (Application.aboutToQuit) backupDatabase() uploads an encrypted copy of the database to the chat, if
 Telegram was connected.
 
@@ -99,6 +102,7 @@ from core.logger import getLogger
 from core.config import localModeEnabled
 from widgets.utils import toResPath, formatSize, formatTimestamp, describeError, retryPart
 from functools import partial
+from contextlib import contextmanager
 from services.DatabaseService import DatabaseManager, FilePart, MoveBlocked
 from services.TelegramManager import TelegramManager
 from services.BotApiServer import BotApiServer, BotApiError
@@ -625,6 +629,7 @@ class ExplorerWidget:
         #Progress dialogs (res/ui/uploadProgress.ui, downloadProgress.ui). `busy` is True from the moment an upload
         #or download starts until the user closes its dialog: nothing else may start or change in between.
         self.busy = False
+        self.inDialog = False       #a (possibly native) file dialog is open: sync must not replace the file list now
         self.uploadDialog = UploadProgressDialog(self.page)
         self.uploadDialog.uploadFinished.connect(self.onUploadFinished)
         self.uploadDialog.closed.connect(self.onTransferDialogClosed)
@@ -674,14 +679,43 @@ class ExplorerWidget:
             ok = False
         log.info("Database backup %s", "uploaded" if ok else "FAILED (see the error above)")
 
+    @contextmanager
+    def _dialogOpen(self):
+        previous, self.inDialog = self.inDialog, True
+        try:
+            yield
+        finally:
+            self.inDialog = previous
+
+    def currentPath(self) -> str:
+        return ExplorerWidget.db.getPath(self.currentParent)
+
+    def reloadAfterSync(self, path: str):
+        """Sync replaced the file list. `path` is where the user was; ids may differ now."""
+        db = ExplorerWidget.db
+        nodeId = db.resolvePath(path)
+        node = db.getNode(nodeId) if nodeId is not None else None
+        self.currentParent = nodeId if node and node["is_directory"] else DatabaseManager.ROOT_ID
+        self.clipboard = None
+        self.loadFileList()
+
+    def showDriveStatus(self, text: str, problem: bool):
+        self.page.driveButton.setText("Drive (!)" if problem else "Drive")
+        self.page.driveButton.setToolTip(f"Google Drive backup: {text}")
+
     @Slot()
     def handleExport(self):
         if not self.busy:
-            exportDialog(self.page)
+            with self._dialogOpen():
+                exportDialog(self.page)
 
     @Slot()
     def handleImport(self):
-        if not self.busy and importDialog(self.page):
+        if self.busy:
+            return
+        with self._dialogOpen():
+            imported = importDialog(self.page)
+        if imported:
             self.sendSignal(Signals.BACKUP_IMPORTED)
 
     def reset(self):
@@ -961,7 +995,8 @@ class ExplorerWidget:
         """Ask for a local folder and download `nodeIds` into it (see widgets/DownloadWorker.py)."""
         if not nodeIds or self.busy or self.renamingId is not None:
             return
-        destination = QFileDialog.getExistingDirectory(self.page, "Download to", self.downloadDir)
+        with self._dialogOpen():        #`nodeIds` must stay valid until the worker has them
+            destination = QFileDialog.getExistingDirectory(self.page, "Download to", self.downloadDir)
         if not destination:
             return
         self.downloadDir = destination
@@ -1391,7 +1426,8 @@ class ExplorerWidget:
         dialog.setViewMode(QFileDialog.ViewMode.List)
         fileNames: list[str] = None
 
-        if dialog.exec():
-            fileNames = dialog.selectedFiles()
+        with self._dialogOpen():
+            if dialog.exec():
+                fileNames = dialog.selectedFiles()
 
         self.onFilesUpload(fileNames=fileNames)

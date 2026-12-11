@@ -6,7 +6,7 @@ from PySide6.QtCore import QStandardPaths
 from PySide6.QtWidgets import QFileDialog, QMessageBox, QWidget
 
 from core.logger import getLogger
-from services import BackupService
+from services import BackupService, GoogleDrive, VersionService
 from widgets.utils import describeError
 
 log = getLogger("ui")
@@ -16,8 +16,27 @@ def _documents() -> str:
     return QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
 
 
+_COMPARISON = {
+    VersionService.SAME: "This backup is the same version as your current file list.",
+    VersionService.OLDER: "This backup is OLDER than your current file list (an ancestor of it).",
+    VersionService.NEWER: "This backup is NEWER than your current file list (made from it).",
+    VersionService.DIVERGED: "This backup and your current file list have DIVERGED: each has changes the other lacks.",
+}
+
+
+def _suggestedName() -> str:
+    version = ""
+    try:
+        history = BackupService.currentVersion()[2]
+        if history.head:
+            version = f"-v{history.versions[history.head]['seq']}"
+    except Exception as e:
+        log.warning("Could not determine the version (%s)", type(e).__name__)
+    return f"CosmicStorage{version}-{date.today():%Y-%m-%d}{BackupService.EXPORT_SUFFIX}"
+
+
 def exportDialog(parent: QWidget):
-    suggested = str(Path(_documents()) / f"CosmicStorage-{date.today():%Y-%m-%d}{BackupService.EXPORT_SUFFIX}")
+    suggested = str(Path(_documents()) / _suggestedName())
     path, _ = QFileDialog.getSaveFileName(parent, "Export backup", suggested,
                                           f"CosmicStorage backup (*{BackupService.EXPORT_SUFFIX})")
     if not path:
@@ -40,8 +59,12 @@ def importDialog(parent: QWidget) -> bool:
                                           f"CosmicStorage backups (*{BackupService.EXPORT_SUFFIX} *.csdb);;All files (*)")
     if not path:
         return False
+    note = _COMPARISON.get(BackupService.compareWithCurrent(path), "")
+    if GoogleDrive.isConnected():
+        note += "\n\nGoogle Drive is connected: the next sync MERGES the imported list with the Drive copy."
     answer = QMessageBox.question(
         parent, "Import backup",
+        f"{note.strip()}\n\n" * bool(note) +
         "Importing REPLACES the current file list with the one in the backup. An exported backup also replaces "
         "your settings and encryption key.\n\nCopies of the current ones are kept. Continue?",
         QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Cancel)
