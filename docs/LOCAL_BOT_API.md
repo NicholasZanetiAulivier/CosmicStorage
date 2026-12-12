@@ -90,6 +90,13 @@ When a download ends (completed, cancelled or with errors) and local mode is on,
 cache, so what remains is mostly the debris of cancelled/failed downloads. The server's own state (database,
 binlog) is never touched.
 
+## Cleanup on quit (built app)
+
+In a built (PyInstaller) app, quitting stops the server and then deletes the whole `botapi/` folder in the app data
+folder: cache, temp files, `server.log` and the server's own state (database, binlog). The next Start recreates it and
+logs the bot in again, which takes a moment longer. Running from source (`python src`) never does this. If a file is
+still locked (Windows), the delete is retried for a few seconds, and the folder is left in place if it still fails.
+
 ## Known limitations
 
 * A file with parts over 20 MB can only be downloaded in local mode.

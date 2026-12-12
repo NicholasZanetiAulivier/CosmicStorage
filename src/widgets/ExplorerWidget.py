@@ -105,13 +105,14 @@ from functools import partial
 from contextlib import contextmanager
 from services.DatabaseService import DatabaseManager, FilePart, MoveBlocked
 from services.TelegramManager import TelegramManager
-from services.BotApiServer import BotApiServer, BotApiError
+from services.BotApiServer import BotApiServer, BotApiError, BotApiCancelled
 from services.BackupService import encryptedDatabaseBackup
 from services.CryptoService import EncryptingReader, encryptedSize, plainCapacity, loadOrCreateKey
 from widgets.BackupDialogs import exportDialog, importDialog
 from widgets.UploadProgressDialog import UploadProgressDialog
 from widgets.DownloadProgressDialog import DownloadProgressDialog
 from widgets.DownloadWorker import DownloadWorker
+from widgets.BusyDialog import runBusy, isBusyActive, setBusyMessage, busyCancelEvent
 from time import sleep, perf_counter
 from math import ceil
 from dataclasses import dataclass, field
@@ -545,7 +546,28 @@ class ExplorerWidget:
     #Upload workers do NOT use these; they create their own instances.
     db: DatabaseManager = DatabaseManager()
     tg: TelegramManager = TelegramManager()
-    
+
+    @property
+    def busy(self) -> bool:
+        """An upload/download is running (or its dialog is open), or a runBusy() "please wait" is in progress.
+        The second part also keeps the Google Drive sync from replacing the file list under a running operation."""
+        return self._transferring or isBusyActive()
+
+    @busy.setter
+    def busy(self, value: bool):
+        self._transferring = value
+
+    @staticmethod
+    def _inWorker(function):
+        """Call function(db) with a DatabaseManager that belongs to the CURRENT thread. For code run by runBusy():
+        the GUI thread's ExplorerWidget.db must not be used from another thread."""
+        db = DatabaseManager()
+        try:
+            return function(db)
+        finally:
+            db.connection.close()       #in this thread, not whenever the garbage collector gets to it
+            db.connection = None
+
     def __init__(self, explorerPage: QWidget, sendSignal):
         self.sendSignal = sendSignal    #callback: Application.signal
 
@@ -790,7 +812,8 @@ class ExplorerWidget:
         search = self.searchEdit.text().strip()
         searching = len(search) > 0
         if searching:
-            rows = ExplorerWidget.db.search(search)
+            #A regex over every name in the tree: slow on a big file list, so not on the GUI thread
+            rows = runBusy(lambda: self._inWorker(lambda db: db.search(search)), "Searching...", self.page)
             log.debug("Search '%s': %d hit(s)", search, len(rows))
         else:
             rows = ExplorerWidget.db.listChildren(self.currentParent)
@@ -803,41 +826,46 @@ class ExplorerWidget:
         self.pathEdit.setText(ExplorerWidget.db.getPath(self.currentParent))
         self.upButton.setEnabled(self.currentParent != DatabaseManager.ROOT_ID)     #nothing above the root
 
-        headers = ["Name", "Size", "Type", "Date Added", "Location"]
-        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.table.setRowCount(len(rows))
-        self.table.setColumnCount(len(headers))
-        self.table.setHorizontalHeaderLabels(headers)
-        self.table.setColumnHidden(4, not searching)   #Location only matters for search results
-        self.table.verticalHeader().setVisible(False)
-        self.table.setAlternatingRowColors(True)
+        #Redrawing after every inserted cell is what makes a big folder slow to show: paint once at the end
+        self.table.setUpdatesEnabled(False)
+        try:
+            headers = ["Name", "Size", "Type", "Date Added", "Location"]
+            self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+            self.table.setRowCount(len(rows))
+            self.table.setColumnCount(len(headers))
+            self.table.setHorizontalHeaderLabels(headers)
+            self.table.setColumnHidden(4, not searching)   #Location only matters for search results
+            self.table.verticalHeader().setVisible(False)
+            self.table.setAlternatingRowColors(True)
 
-        for i, row in enumerate(rows):
-            isDir = bool(row["is_directory"])
-            flag = Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled     #drag & drop is handled by viewportEvent, not by item flags
+            for i, row in enumerate(rows):
+                isDir = bool(row["is_directory"])
+                flag = Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled     #drag & drop is handled by viewportEvent, not by item flags
 
-            cells = [
-                row["name"],
-                "" if isDir else formatSize(row["size_bytes"]),
-                "Folder" if isDir else (row["mime_type"] or "File"),
-                formatTimestamp(row["created_at"]),
-                row.get("location", ""),
-            ]
-            for col, text in enumerate(cells):
-                item = QTableWidgetItem(text)
-                item.setFlags(flag)
-                item.setData(Qt.ItemDataRole.UserRole, row["id"])   #node id, for rename/open later
-                if col == 0:
-                    item.setIcon(self.folderIcon if isDir else self.fileIcon)
-                self.table.setItem(i, col, item)
-            if selectId is not None and row["id"] == selectId:
-                self.table.selectRow(i)
-                self.table.scrollToItem(self.table.item(i, 0))
+                cells = [
+                    row["name"],
+                    "" if isDir else formatSize(row["size_bytes"]),
+                    "Folder" if isDir else (row["mime_type"] or "File"),
+                    formatTimestamp(row["created_at"]),
+                    row.get("location", ""),
+                ]
+                for col, text in enumerate(cells):
+                    item = QTableWidgetItem(text)
+                    item.setFlags(flag)
+                    item.setData(Qt.ItemDataRole.UserRole, row["id"])   #node id, for rename/open later
+                    if col == 0:
+                        item.setIcon(self.folderIcon if isDir else self.fileIcon)
+                    self.table.setItem(i, col, item)
+                if selectId is not None and row["id"] == selectId:
+                    self.table.selectRow(i)
+                    self.table.scrollToItem(self.table.item(i, 0))
 
-        self.table.horizontalHeader().setSortIndicator(
-            self.sortColumn, Qt.SortOrder.DescendingOrder if self.sortDescending else Qt.SortOrder.AscendingOrder)
-        self.table.resizeColumnsToContents()
-        self.table.resizeRowsToContents()
+            self.table.horizontalHeader().setSortIndicator(
+                self.sortColumn, Qt.SortOrder.DescendingOrder if self.sortDescending else Qt.SortOrder.AscendingOrder)
+            self.table.resizeColumnsToContents()
+            self.table.resizeRowsToContents()
+        finally:
+            self.table.setUpdatesEnabled(True)
         self._markCut()
         self.updateDownloadButton()
 
@@ -866,34 +894,70 @@ class ExplorerWidget:
                     model.setCurrentIndex(self.table.model().index(row, 0), QItemSelectionModel.SelectionFlag.NoUpdate)
         self.table.verticalScrollBar().setValue(scroll)
 
-    def show(self):
-        """Called by Application after the start-up screen. Blocks (up to ~10 s) until Telegram answers."""
+    def show(self, busyParent: QWidget | None = None) -> bool:
+        """Called by Application after the start-up screen: start the local Bot API server (local mode) and connect to
+        Telegram, then show the explorer. That takes a while (a first-time download, the server starting, up to ~10 s
+        of retries), so it runs behind a busy dialog with a Cancel button (`busyParent`: the window it covers).
+        Returns False, with the explorer still hidden, if the user cancelled or it failed (a message was shown)."""
         ExplorerWidget.tg.refreshIdentity()     #pick up credentials just entered on the start-up screen
-        if BotApiServer.isConfigured():
-            log.info("Starting the local Bot API server (200 MB parts mode)...")
-            try:
-                BotApiServer.start()
-            except BotApiError as e:
-                log.error("Local Bot API server unavailable: %s", e)
-                raise
-        elif not localModeEnabled():
+        local = BotApiServer.isConfigured()
+        if not local and not localModeEnabled():
             log.info("Cloud mode (local mode unticked on the start-up screen): using the hosted Bot API, 20 MB parts")
-        else:
+        elif not local:
             log.warning("Local mode is on but no API ID/Hash is saved: using the hosted Bot API, 20 MB parts")
+        try:
+            runBusy(self._connect, "Starting the local Bot API server..." if local else "Connecting to Telegram...",
+                    busyParent or self.page, cancellable=True,
+                    detail="This can take a few seconds, longer the first time." if local else "")
+        except BotApiCancelled:
+            log.info("Connecting cancelled by the user")
+            return False
+        except Exception as e:
+            log.error("Could not connect: %s", describeError(e))
+            QMessageBox.critical(busyParent or self.page, "CosmicStorage", f"Could not connect to Telegram.\n\n{describeError(e, 400)}")
+            return False
         mode = "Local mode: parts up to 200 MB" if BotApiServer.isConfigured() else "Cloud mode: 20 MB parts"
         self.page.setWindowTitle(f"CosmicStorage - Files Explorer - {mode}")
-        log.info("Connecting to Telegram...")
-        attempts = 100
-        while not ExplorerWidget.tg.getAuth():
-            if attempts <= 0:
-                log.error("Telegram Bot API could not be reached after repeated attempts")
-                raise RuntimeError("Telegram Bot API was unable to be accessed")
-            sleep(0.1)
-            attempts -= 1
-        # self.loadFileList()
         log.info("Telegram bot connected")
         self.connected = True
         self.page.show()
+        return True
+
+    def _connect(self):
+        """show()'s slow part, run by runBusy() on a pool thread: start the local server if wanted, then wait until
+        Telegram answers. Raises BotApiCancelled if the user pressed Cancel; a local server it started is stopped
+        again when this fails, so the next Start begins from scratch (with the then current settings)."""
+        cancel = busyCancelEvent()
+        try:
+            if BotApiServer.isConfigured():
+                log.info("Starting the local Bot API server (200 MB parts mode)...")
+                setBusyMessage("Starting the local Bot API server...")
+
+                def downloading(done: int, total: int):
+                    setBusyMessage("Downloading the Bot API server (first start only)... "
+                                   + (f"{formatSize(done)} of {formatSize(total)}" if total else formatSize(done)))
+
+                try:
+                    BotApiServer.start(cancel=cancel, progress=downloading)
+                except BotApiCancelled:
+                    raise
+                except BotApiError as e:
+                    log.error("Local Bot API server unavailable: %s", e)
+                    raise
+            setBusyMessage("Connecting to Telegram...")
+            log.info("Connecting to Telegram...")
+            attempts = 100
+            while not ExplorerWidget.tg.getAuth():
+                if cancel.is_set():
+                    raise BotApiCancelled("Cancelled while connecting to Telegram.")
+                if attempts <= 0:
+                    log.error("Telegram Bot API could not be reached after repeated attempts")
+                    raise RuntimeError("Telegram Bot API was unable to be accessed")
+                cancel.wait(0.1)
+                attempts -= 1
+        except BaseException:
+            BotApiServer.stop()
+            raise
 
     def close(self):
         self.connected = False      #no database backup on quit while this screen is away (the Bot API server may be stopped)
@@ -1181,11 +1245,23 @@ class ExplorerWidget:
         if self.busy or self.renamingId is not None:
             return
         db = ExplorerWidget.db
-        nodes = db.topLevelNodes(self._selectedIds())
-        if not nodes or not self.confirmDelete(nodes):
+        selected = self._selectedIds()
+        if not selected:
             return
         try:
-            db.deleteNodes([n["id"] for n in nodes])
+            #Finding what goes (folders with everything in them) can take long: not on the GUI thread
+            preview = runBusy(lambda: self._inWorker(lambda wdb: self._deletePreview(wdb, selected)),
+                              "Reading the selected folders...", self.page)
+        except Exception as e:
+            log.exception("Could not read what to delete")
+            QMessageBox.warning(self.page, "Delete", f"Could not read the selection ({type(e).__name__}). Nothing was deleted.")
+            return
+        if not preview["nodes"] or not self.confirmDelete(preview):
+            return
+        ids = [n["id"] for n in preview["nodes"]]
+        try:
+            runBusy(lambda: self._inWorker(lambda wdb: wdb.deleteNodes(ids)),
+                    f"Deleting {len(ids)} item(s)...", self.page)
         except Exception as e:
             log.exception("Delete failed")
             QMessageBox.warning(self.page, "Delete", f"Could not delete ({type(e).__name__}). Nothing was deleted.")
@@ -1193,34 +1269,64 @@ class ExplorerWidget:
             self.currentParent = DatabaseManager.ROOT_ID
         self.loadFileList()
 
-    def confirmDelete(self, nodes: list[dict]) -> bool:
-        """"Are you sure?" dialog listing everything that will go, folder contents included. Cancel is the default."""
+    DELETE_PREVIEW_ROWS = 5000      #the confirmation lists at most this many entries; a bigger tree would freeze the dialog
+
+    @staticmethod
+    def _deletePreview(db: DatabaseManager, nodeIds: list[int]) -> dict:
+        """What a delete of `nodeIds` removes, for confirmDelete(). Runs on a worker thread, with ITS OWN `db`.
+
+        Returns {"nodes": the top-level nodes, "entries": [(label, node, children)] as a nested list limited to
+        DELETE_PREVIEW_ROWS rows, "files": count, "folders": count, "hidden": rows left out of `entries`}."""
+        nodes = db.topLevelNodes(nodeIds)
+        counts = {"files": 0, "folders": 0, "shown": 0}
+        limit = ExplorerWidget.DELETE_PREVIEW_ROWS
+
+        def collect(node: dict, label: str) -> tuple | None:
+            counts["folders" if node["is_directory"] else "files"] += 1
+            entry = None
+            if counts["shown"] < limit:
+                counts["shown"] += 1
+                entry = (label, node, [])
+            if node["is_directory"]:
+                for child in db.listChildren(node["id"]):
+                    sub = collect(child, child["name"])
+                    if entry is not None and sub is not None:
+                        entry[2].append(sub)
+            return entry
+
+        entries = [e for e in (collect(n, db.getPath(n["id"])) for n in nodes) if e is not None]   #full path: search results come from anywhere
+        total = counts["files"] + counts["folders"]
+        return {"nodes": nodes, "entries": entries, "files": counts["files"], "folders": counts["folders"],
+                "hidden": total - counts["shown"]}
+
+    def confirmDelete(self, preview: dict) -> bool:
+        """"Are you sure?" dialog listing everything that will go, folder contents included (see _deletePreview).
+        Cancel is the default."""
         dialog = QDialog(self.page)
         dialog.setWindowTitle("Confirm delete")
         dialog.resize(480, 380)
         tree = QTreeWidget()
         tree.setHeaderLabels(["Name", "Size"])
         tree.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
-        files = folders = 0
 
-        def add(parent, node, label):
-            nonlocal files, folders
+        def add(parent, entry):
+            label, node, children = entry
             isDir = bool(node["is_directory"])
             item = QTreeWidgetItem(parent, [label, "" if isDir else formatSize(node["size_bytes"])])
             item.setIcon(0, self.folderIcon if isDir else self.fileIcon)
-            if not isDir:
-                files += 1
-                return
-            folders += 1
-            for child in ExplorerWidget.db.listChildren(node["id"]):
-                add(item, child, child["name"])
+            for child in children:
+                add(item, child)
 
-        for node in nodes:
-            add(tree, node, ExplorerWidget.db.getPath(node["id"]))     #full path: search results come from anywhere
+        tree.setUpdatesEnabled(False)
+        for entry in preview["entries"]:
+            add(tree, entry)
+        if preview["hidden"]:
+            QTreeWidgetItem(tree, [f"... and {preview['hidden']} more item(s) not listed", ""])
         tree.expandAll()
         tree.resizeColumnToContents(0)
+        tree.setUpdatesEnabled(True)
 
-        question = QLabel(f"Are you sure you want to delete {files} file(s) and {folders} folder(s)?")
+        question = QLabel(f"Are you sure you want to delete {preview['files']} file(s) and {preview['folders']} folder(s)?")
         note = QLabel("This cannot be undone. They are removed from CosmicStorage only: "
                       "the uploaded data stays in the Telegram chat.")
         note.setWordWrap(True)
@@ -1249,7 +1355,9 @@ class ExplorerWidget:
         moved/copied, or a move had to rename something."""
         title, verb = ("Copy", "copied") if copy else ("Move", "moved")
         try:
-            result = (ExplorerWidget.db.copyNodes if copy else ExplorerWidget.db.moveNodes)(nodeIds, targetId)
+            #Selecting many items makes the database work take a while (it checks every item against the others)
+            result = runBusy(lambda: self._inWorker(lambda db: (db.copyNodes if copy else db.moveNodes)(nodeIds, targetId)),
+                             f"{'Copying' if copy else 'Moving'} {len(nodeIds)} item(s)...", self.page)
         except MoveBlocked as e:
             log.warning("%s blocked: %s", title, e)
             QMessageBox.warning(self.page, title, str(e))

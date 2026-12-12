@@ -28,6 +28,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 import zipfile
 from pathlib import Path
@@ -45,6 +46,10 @@ EXE_NAME = "telegram-bot-api.exe" if os.name == "nt" else "telegram-bot-api"
 
 class BotApiError(RuntimeError):
     """The local Bot API server could not be found, downloaded or started."""
+
+
+class BotApiCancelled(BotApiError):
+    """start() / ensureExecutable() was stopped through its `cancel` event (the user pressed Cancel)."""
 
 
 def _loadWindowsKillOnClose(proc: subprocess.Popen):
@@ -133,16 +138,25 @@ class BotApiServer:
         return Path(onPath) if onPath else None
 
     @staticmethod
-    def _download(url: str) -> Path:
+    def _download(url: str, cancel: threading.Event | None = None, progress=None) -> Path:
         target = dataDir() / "bin"
         target.mkdir(parents=True, exist_ok=True)
         log.info("Downloading the Bot API server (one time)...")
         tmp = target / "download.tmp"
         with requests.get(url, stream=True, timeout=30) as r:
             r.raise_for_status()
+            total = int(r.headers.get("Content-Length") or 0)
+            done = 0
             with open(tmp, "wb") as f:
                 for block in r.iter_content(1024 * 1024):
+                    if cancel is not None and cancel.is_set():
+                        f.close()
+                        tmp.unlink(missing_ok=True)
+                        raise BotApiCancelled("Cancelled while downloading the Bot API server.")
                     f.write(block)
+                    done += len(block)
+                    if progress is not None:
+                        progress(done, total)
         if zipfile.is_zipfile(tmp):
             with zipfile.ZipFile(tmp) as z:
                 #Flatten: the exe and any DLLs it needs end up directly in bin/
@@ -162,14 +176,18 @@ class BotApiServer:
         return exe
 
     @classmethod
-    def ensureExecutable(cls) -> Path:
+    def ensureExecutable(cls, cancel: threading.Event | None = None, progress=None) -> Path:
+        """Path of the server program, downloading it first if needed. `progress(bytesDone, bytesTotal)` (total 0 =
+        unknown) is called during a download; `cancel` (a threading.Event) stops it with BotApiCancelled."""
         exe = cls.findExecutable()
         if exe:
             return exe
         url = optionalReadConfig("BOTAPI", "DOWNLOAD_URL")
         if url:
             try:
-                return cls._download(url)
+                return cls._download(url, cancel, progress)
+            except BotApiCancelled:
+                raise
             except Exception as e:
                 raise BotApiError(f"Downloading the Bot API server failed ({type(e).__name__}: {e})") from e
         raise BotApiError(
@@ -184,11 +202,15 @@ class BotApiServer:
             return s.getsockname()[1]
 
     @classmethod
-    def start(cls, timeout: float = 30.0) -> None:
-        """Start the server if it is not running already; returns once it accepts connections."""
+    def start(cls, timeout: float = 30.0, cancel: threading.Event | None = None, progress=None) -> None:
+        """Start the server if it is not running already; returns once it accepts connections.
+
+        Slow (a download the first time, then up to `timeout` seconds of waiting), so the GUI calls it through
+        widgets.BusyDialog.runBusy. Setting `cancel` (a threading.Event) stops it: the server is stopped again
+        and BotApiCancelled is raised. `progress` is passed on to ensureExecutable."""
         if cls.isRunning():
             return
-        exe = cls.ensureExecutable()
+        exe = cls.ensureExecutable(cancel, progress)
         work = cls.workDir()
         (work / "tmp").mkdir(parents=True, exist_ok=True)
         configuredPort = optionalReadConfig("BOTAPI", "PORT")
@@ -211,6 +233,9 @@ class BotApiServer:
 
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
+            if cancel is not None and cancel.is_set():
+                cls.stop()
+                raise BotApiCancelled("Cancelled while starting the Bot API server.")
             if cls._proc.poll() is not None:
                 raise BotApiError(f"The Bot API server exited immediately (code {cls._proc.returncode}). "
                                   f"{cls._logTail(logFile)}")
@@ -264,6 +289,35 @@ class BotApiServer:
         log.info("Cleaned local Bot API temporary files: %d file(s), %d byte(s)", files, freed)
         return files, freed
 
+    @classmethod
+    def removeWorkDir(cls, attempts: int = 5) -> bool:
+        """Stop the server if it runs, then delete its whole folder (<dataDir>/botapi): the cache, temp files, log and
+        the server's own state (database, binlog). The next start creates it again and logs the bot in afresh.
+
+        Used when the app quits (see Application.shutDown). Returns True if the folder is gone. On Windows a file can stay
+        locked for a moment after the process ended, so a failure is retried a few times (0.5 s apart).
+        Refuses to touch anything that is not exactly <dataDir>/botapi (e.g. a link)."""
+        cls.stop()
+        work = cls.workDir()
+        if work.name != "botapi" or work.parent != dataDir() or work.is_symlink():
+            log.warning("Not deleting %s: it is not the expected Bot API folder", work)
+            return False
+        for attempt in range(attempts):
+            if not work.exists():
+                log.info("Deleted the Bot API server folder")
+                return True
+            try:
+                shutil.rmtree(work)
+            except FileNotFoundError:
+                continue
+            except OSError as e:
+                log.warning("Could not delete the Bot API server folder yet (%s)", type(e).__name__)
+                time.sleep(0.5)
+        gone = not work.exists()
+        if not gone:
+            log.warning("The Bot API server folder was left in place")
+        return gone
+
     @staticmethod
     def _logTail(logFile: Path, lines: int = 5) -> str:
         try:
@@ -274,6 +328,8 @@ class BotApiServer:
 
     @classmethod
     def stop(cls) -> None:
+        """Stop the server (waits up to 5 s for it to exit, then kills it). Slow enough that the GUI calls it
+        through widgets.BusyDialog.runBusy."""
         proc, cls._proc = cls._proc, None
         if proc is None or proc.poll() is not None:
             return

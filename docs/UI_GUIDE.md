@@ -44,6 +44,20 @@ acts as Start. On Start it writes `API_ID`/`API_HASH` (only when local mode is t
 `LOCAL_MODE`, `CHAT_ID`, `BOT_TOKEN`, then sends `START_UP_SUCCESS`. The token and chat id are **not validated here**; a
 bad token surfaces later as the explorer failing to connect (see [ARCHITECTURE.md](ARCHITECTURE.md#startup-sequence)).
 
+## Busy window: `widgets/BusyDialog.py`
+
+Anything that could freeze the window for more than a moment goes through `runBusy(function, message, parent)`. It runs
+`function` on a pool thread, keeps the event loop (and so the animated progress bar) alive, and shows a modal
+"please wait" dialog if the call lasts longer than 0.3 s (so quick calls do not flash a window). It returns or raises
+exactly like a normal call. Inside `function`: `setBusyMessage(text)` changes the text, `busyCancelEvent()` is the event the
+Cancel button sets (`cancellable=True`). The function must not touch widgets or the GUI thread's `ExplorerWidget.db`
+(use `ExplorerWidget._inWorker`).
+
+Used for: connecting at start (starting the local Bot API server, first-time download, Telegram check; Cancel), stopping
+the server (Start Up button, import), search, move / copy / delete (and reading what a delete removes), export / import
+and the quit sequence (Drive sync, database backup, server stop). Not needed for uploads and downloads, which have their
+own progress dialogs.
+
 ## Screen 2: `ExplorerWidget`
 
 ### State
@@ -51,7 +65,7 @@ bad token surfaces later as the explorer failing to connect (see [ARCHITECTURE.m
 | Attribute | Meaning |
 |---|---|
 | `currentParent` | Node id of the folder being shown (`1` = root). |
-| `busy` | A transfer is running or its dialog is still open. Gates almost every action. |
+| `busy` | A transfer is running or its dialog is still open, or a `runBusy()` call is waiting (see below). Gates almost every action. |
 | `connected` | Telegram answered in `show()`; controls the quit-time backup. |
 | `clipboard` | `(isCut, [(node_id, created_at)])`: the app's own clipboard. `created_at` guards against SQLite reusing a deleted node's id. |
 | `renamingId`, `renameNewName` | In-place rename in progress. Many actions are ignored meanwhile. |

@@ -6,7 +6,9 @@ from widgets.ExplorerWidget import ExplorerWidget
 from widgets.DriveController import DriveController
 from widgets.DriveDialog import driveDialog
 from core.signals import Signals
+from core.paths import isFrozen
 from services.BotApiServer import BotApiServer
+from widgets.BusyDialog import runBusy, setBusyMessage
 from core.logger import getLogger
 from widgets.utils import loadUiFile, toResPath
 
@@ -47,11 +49,8 @@ class Application(QApplication):
         for page in (startUp, explorer):
             page.driveButton.clicked.connect(lambda _=False, page=page: driveDialog(self.drive, page))
 
-        #First, so that the Telegram backup below already has what was merged from the Drive
-        self.aboutToQuit.connect(self.drive.syncOnQuit)
-        #Order matters: the database backup needs the local Bot API server, so it runs before the server stops
-        self.aboutToQuit.connect(self.explorerWidget.backupDatabase)
-        self.aboutToQuit.connect(BotApiServer.stop)
+        #One handler for all the slow work on quit (see shutDown), so it runs behind a single busy window
+        self.aboutToQuit.connect(self.shutDown)
 
     def __del__(self):
         del Application.startUpWidget;
@@ -62,19 +61,56 @@ class Application(QApplication):
         match sig:
             case Signals.START_UP_SUCCESS:
                 log.info("Start-up finished, opening the explorer")
-                self.explorerWidget.show()
-                self.startUpWidget.close()
+                #Connecting is slow: show() covers the start-up screen with a busy window meanwhile. If the user
+                #cancels or it fails, the start-up screen stays.
+                if self.explorerWidget.show(busyParent=self.startUpWidget.page):
+                    self.startUpWidget.close()
             case Signals.GO_TO_START_UP:
                 log.info("Going back to the start-up screen")
                 self.explorerWidget.close()
-                BotApiServer.stop()     #the settings may change; the explorer starts it again (with the new settings) on Start
                 self.startUpWidget.show(skipIfSaved=False)
+                self.stopBotApiServer()     #the settings may change; the explorer starts it again (with the new settings) on Start
             case Signals.BACKUP_IMPORTED:
                 self.explorerWidget.close()     #also: no database backup on quit until Start was pressed again
-                BotApiServer.stop()
                 self.explorerWidget.reset()
                 self.startUpWidget.loadSettings()
                 self.startUpWidget.show(skipIfSaved=False)
+                self.stopBotApiServer()
+
+    def stopBotApiServer(self):
+        """Stop the local Bot API server (it can take a few seconds) behind a busy window over the start-up screen."""
+        if BotApiServer.isRunning():
+            runBusy(BotApiServer.stop, "Stopping the local Bot API server...", self.startUpWidget.page)
+
+    def shutDown(self):
+        """Application.aboutToQuit: the last Google Drive sync, the database backup to Telegram, stopping the local
+        server. The windows are already gone, so a busy window says what the process is still doing.
+
+        Order matters: the Drive sync goes first so that the Telegram backup already has what was merged from the Drive,
+        and the database backup needs the local Bot API server, so it runs before the server stops. In a built app the
+        server's folder (<app data>/botapi) is deleted last, once the server is no longer using it."""
+        self.drive.beginQuit()      #timers belong to this thread
+        work = []
+        if self.drive.hasQuitWork():
+            work.append(("Backing up to Google Drive...", self.drive.syncOnQuit))
+        if self.explorerWidget.connected:
+            work.append(("Uploading the database backup to Telegram...", self.explorerWidget.backupDatabase))
+        if BotApiServer.isRunning():
+            work.append(("Stopping the local Bot API server...", BotApiServer.stop))
+        if isFrozen() and BotApiServer.workDir().exists():      #built app only: a development checkout keeps its folder
+            work.append(("Cleaning up the Bot API server's files...", BotApiServer.removeWorkDir))
+        if not work:
+            return
+
+        def run():
+            for message, step in work:
+                setBusyMessage(message)
+                try:
+                    step()
+                except Exception:
+                    log.exception("Shutdown step failed: %s", message)
+
+        runBusy(run, work[0][0], None, detail="CosmicStorage closes when this is done.", delay=0.0)
 
     def runApp(self):
         """Show the first screen and enter the Qt event loop; returns the exit code."""

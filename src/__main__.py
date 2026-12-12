@@ -39,6 +39,7 @@ PROJECT MAP  (src/ is the import root, so modules import as `core.x`, `widgets.x
   widgets/UploadProgressDialog.py  modal progress dialog for uploads (res/ui/uploadProgress.ui): 2 bars, counts, Cancel
   widgets/DownloadWorker.py    DownloadWorker thread: joins file parts into local files
   widgets/DownloadProgressDialog.py  progress dialog for downloads (res/ui/downloadProgress.ui)
+  widgets/BusyDialog.py        runBusy(): runs a slow call on a pool thread behind a "please wait" dialog (optional Cancel)
   widgets/utils.py             .ui loading, res paths, size/date formatting
   res/ui/*.ui                  screens designed in pyside6-designer; widgets are looked up BY objectName
                                (e.g. self.page.upButton), so keep those names when editing in Designer
@@ -49,6 +50,9 @@ CONVENTIONS
   * UI code never writes SQL; add a method to DatabaseManager instead.
   * sqlite3 connections must not be shared between threads: each thread creates its own DatabaseManager().
   * Long work (uploads) runs in a QRunnable on a QThreadPool; it reports back through Qt signals.
+  * Anything else that can take more than a moment (network, process start/stop, big database or file work) must not run
+    on the GUI thread bare: wrap it in widgets.BusyDialog.runBusy(). The function runs on another thread, so it creates
+    its own DatabaseManager (ExplorerWidget._inWorker) and touches no widgets.
   * Log important actions with core.logger.getLogger(); never log the bot token or Bot API URLs.
 """
 from core.config import readOrCreateConfigFile

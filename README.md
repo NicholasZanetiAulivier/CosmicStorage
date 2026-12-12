@@ -25,6 +25,7 @@ forms a folder tree like Windows Explorer.
 | Uploading folders by drag & drop, with their subfolders (merges into existing folders) | done |
 | A failed part of an upload or download is retried up to 5 times (waiting 2-30 s between tries) before the file is put on the failed list | done |
 | Checksums: a SHA-256 of every file is stored at upload and verified after download; a mismatch is reported and nothing is saved | done |
+| Busy window instead of a frozen UI: starting / stopping the local Bot API server, connecting to Telegram (with Cancel), search, move / copy / delete, export / import, and the work done on quit | done |
 
 ## Google Drive backup (optional)
 

@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QFileDialog, QMessageBox, QWidget
 
 from core.logger import getLogger
 from services import BackupService, GoogleDrive, VersionService
+from widgets.BusyDialog import runBusy
 from widgets.utils import describeError
 
 log = getLogger("ui")
@@ -42,7 +43,7 @@ def exportDialog(parent: QWidget):
     if not path:
         return
     try:
-        BackupService.exportBackup(path)
+        runBusy(lambda: BackupService.exportBackup(path), "Exporting the backup...", parent)
     except Exception as e:
         log.error("Export failed (%s)", type(e).__name__)
         QMessageBox.warning(parent, "Export", f"Could not export: {describeError(e)}")
@@ -59,7 +60,8 @@ def importDialog(parent: QWidget) -> bool:
                                           f"CosmicStorage backups (*{BackupService.EXPORT_SUFFIX} *.csdb);;All files (*)")
     if not path:
         return False
-    note = _COMPARISON.get(BackupService.compareWithCurrent(path), "")
+    comparison = runBusy(lambda: BackupService.compareWithCurrent(path), "Reading the backup...", parent)
+    note = _COMPARISON.get(comparison, "")
     if GoogleDrive.isConnected():
         note += "\n\nGoogle Drive is connected: the next sync MERGES the imported list with the Drive copy."
     answer = QMessageBox.question(
@@ -71,7 +73,7 @@ def importDialog(parent: QWidget) -> bool:
     if answer != QMessageBox.StandardButton.Yes:
         return False
     try:
-        everything = BackupService.importBackup(path)
+        everything = runBusy(lambda: BackupService.importBackup(path), "Importing the backup...", parent)
     except Exception as e:
         log.error("Import failed (%s)", type(e).__name__)
         QMessageBox.warning(parent, "Import", f"Could not import: {describeError(e)}\n\nNothing was changed.")

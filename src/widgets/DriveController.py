@@ -8,7 +8,7 @@ import threading
 from datetime import datetime
 
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal, Slot
-from PySide6.QtWidgets import QApplication, QDialog, QLabel, QPushButton, QVBoxLayout
+from PySide6.QtWidgets import QApplication, QDialog, QLabel, QProgressBar, QPushButton, QVBoxLayout
 
 from core.logger import getLogger
 from services import DriveSync, GoogleDrive
@@ -107,6 +107,10 @@ class DriveController(QObject):
             dialog.setWindowTitle("CosmicStorage")
             layout = QVBoxLayout(dialog)
             layout.addWidget(QLabel("Syncing with Google Drive..."))
+            bar = QProgressBar()
+            bar.setRange(0, 0)              #indeterminate: shows that something is going on
+            bar.setTextVisible(False)
+            layout.addWidget(bar)
             skip = QPushButton("Skip")
             skip.clicked.connect(dialog.reject)
             layout.addWidget(skip)
@@ -206,11 +210,21 @@ class DriveController(QObject):
         self.status, self.problem = text, problem
         self.statusChanged.emit(text, problem)
 
-    def syncOnQuit(self):
-        """Application.aboutToQuit: one last sync, in this thread (the event loop is ending)."""
+    def beginQuit(self):
+        """Application.aboutToQuit, on the GUI thread: stop everything that belongs to the event loop (the timer,
+        the sign-in). Then syncOnQuit() does the slow part and may run on another thread."""
         self.quitting = True
         self.timer.stop()
         self.cancelSignIn()
+
+    def hasQuitWork(self) -> bool:
+        """True if syncOnQuit() has anything to do (so the caller knows whether to show a busy window)."""
+        return GoogleDrive.isConnected()
+
+    def syncOnQuit(self):
+        """One last sync while quitting. Blocks until done, so call it through runBusy (see Application.shutDown);
+        beginQuit() must have been called, on the GUI thread, first."""
+        self.quitting = True
         self.pool.waitForDone()
         self._plan = None
         if not GoogleDrive.isConnected():
